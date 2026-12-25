@@ -1,46 +1,39 @@
-"""5-step Sound Enhancer tuning wizard: Tone L/R -> Speech -> Clarity -> Dynamic -> Volume."""
+"""Minimalist fully automatic 5-step hearing test wizard (zero sliders/tables/dB)."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
 
-import numpy as np
 from PySide6 import QtWidgets as qw
 from PySide6.QtCore import Signal
 
 from speechclarity.audio.backend import AudioBackend
 from speechclarity.audio.live_stream import LiveAudioStream
 from speechclarity.config import RESULTS_DIR
-from speechclarity.core.speech_tuning_session import SpeechTuningReport
+from speechclarity.core.speech_tuning_session import SpeechTuningConfig, SpeechTuningReport
 from speechclarity.core.stimuli import StimulusRepository
+from speechclarity.core.tone_session import ToneSweepConfig
 from speechclarity.domain.models import (
     ACTIVE_ENHANCER_FILENAME,
     EarSide,
     HearingProfile,
     SoundEnhancerSettings,
 )
-from speechclarity.ui import texts
-from speechclarity.ui.audio_helpers import build_dynamic_preview_audio, list_clarity_stimuli
-from speechclarity.ui.enhancer_step_widget import EnhancerStepWidget
+from speechclarity.ui.auto_step_widgets import (
+    ClarityAutoStepWidget,
+    DynamicAutoStepWidget,
+    VolumeAutoStepWidget,
+)
 from speechclarity.ui.eq_step_widget import EqStepWidget
 from speechclarity.ui.speech_tuning_step_widget import SpeechTuningStepWidget
+from speechclarity.ui.wizard_done_widget import WizardDoneWidget
 
-_STEP_TITLES: tuple[str, ...] = (
-    "1. Тональный порог (L/R)",
-    "2. Речевая доводка (L/R)",
-    "3. Чёткость",
-    "4. Динамическое усиление",
-    "5. Громкость и До/После",
-)
-
-
-def _dynamic_preview_preprocess(mono: np.ndarray, sample_rate_hz: int) -> np.ndarray:
-    return build_dynamic_preview_audio(mono, sample_rate_hz=sample_rate_hz)
+_DONE_INDEX = 5
 
 
 class TuningWizardView(qw.QWidget):
-    """5-step interactive wizard producing and applying SoundEnhancerSettings."""
+    """Automatic 5-step flow: Tone L/R -> Syllables -> Clarity A/B -> Dynamic -> Volume -> Done."""
 
     settings_applied = Signal(object)
     back_to_main_requested = Signal()
@@ -70,99 +63,69 @@ class TuningWizardView(qw.QWidget):
             "left": dict(self.settings.eq_left_db),
             "right": dict(self.settings.eq_right_db),
         }
+        self._headphones_model = "Walker WBT-83"
+        self._tone_config: ToneSweepConfig | None = None
+        self._speech_config: SpeechTuningConfig | None = None
+        self._seed = 42
+        self._auto_play = True
+        self._bypass_active = False
         self.last_saved_path: Path | None = None
 
         self._build_ui()
-        self.go_to_step(0)
+        self._update_header(0)
 
     def _build_ui(self) -> None:
         root = qw.QVBoxLayout(self)
         root.setSpacing(10)
 
-        self._step_labels: list[qw.QLabel] = []
-        steps_row = qw.QHBoxLayout()
-        for title in _STEP_TITLES:
-            lbl = qw.QLabel(title)
-            steps_row.addWidget(lbl)
-            self._step_labels.append(lbl)
-        steps_row.addStretch(1)
-        root.addLayout(steps_row)
+        header = qw.QHBoxLayout()
+        self.step_label = qw.QLabel("Шаг 1 из 5")
+        self.step_label.setStyleSheet("font-size: 14px; font-weight: bold; color: #cbd5e1;")
+        header.addWidget(self.step_label)
+
+        self.bypass_badge = qw.QLabel("Обработка на паузе")
+        self.bypass_badge.setStyleSheet(
+            "background-color: #78350f; color: #fef3c7; font-size: 12px; "
+            "font-weight: bold; padding: 3px 10px; border-radius: 10px;"
+        )
+        self.bypass_badge.setVisible(False)
+        header.addWidget(self.bypass_badge)
+
+        header.addStretch(1)
+
+        self.close_button = qw.QPushButton("Отмена")
+        self.close_button.clicked.connect(self.cancel_and_close)
+        header.addWidget(self.close_button)
+        root.addLayout(header)
+
+        self.step_progress = qw.QProgressBar()
+        self.step_progress.setRange(0, 5)
+        self.step_progress.setValue(1)
+        self.step_progress.setTextVisible(False)
+        self.step_progress.setFixedHeight(6)
+        root.addWidget(self.step_progress)
 
         self.stack = qw.QStackedWidget()
         root.addWidget(self.stack, 1)
 
-        self.eq_step = EqStepWidget(self.audio_backend, hint_text=texts.WIZARD_EQ_HINT)
-        self.eq_step.profile_measured.connect(self.set_profile)
+        self.eq_step = EqStepWidget(self.audio_backend)
+        self.eq_step.profile_measured.connect(self._on_profile_measured)
 
-        self.speech_tuning_step = SpeechTuningStepWidget(
-            self.repository,
-            self.audio_backend,
-            hint_text=texts.WIZARD_SPEECH_TUNING_HINT,
-        )
-        self.speech_tuning_step.set_draft_settings(
-            self.settings, baseline_eq_db=self._tone_baseline_eq_db
-        )
+        self.speech_tuning_step = SpeechTuningStepWidget(self.repository, self.audio_backend)
         self.speech_tuning_step.tuning_completed.connect(self._on_speech_tuning_completed)
         self.speech_tuning_step.tuning_skipped.connect(self._on_speech_tuning_skipped)
 
-        self.clarity_step = EnhancerStepWidget(
-            self.repository,
-            self.audio_backend,
-            settings_provider=self._clarity_after_settings,
-            baseline_settings_provider=self._clarity_baseline_settings,
-            before_label="До (эквалайзер без чёткости)",
-            after_label="После (+ Чёткость)",
-            title="Шаг 3 — Чёткость (0–10)",
-            hint_text=texts.WIZARD_CLARITY_HINT,
-            param_label="Чёткость (акцент на разборчивости 2.5–6.5 кГц)",
-            min_value=0.0,
-            max_value=10.0,
-            step_size=0.5,
-            unit_fmt="{value:.1f} / 10",
-            match_mode="midband",
-            stimuli_provider=list_clarity_stimuli,
-        )
-        self.clarity_step.value_changed.connect(self._on_clarity_changed)
+        self.clarity_step = ClarityAutoStepWidget(self.repository, self.audio_backend)
+        self.clarity_step.completed.connect(self._on_clarity_completed)
 
-        self.dynamic_step = EnhancerStepWidget(
-            self.repository,
-            self.audio_backend,
-            settings_provider=self._dynamic_after_settings,
-            baseline_settings_provider=self._dynamic_baseline_settings,
-            before_label="До (EQ + Чёткость)",
-            after_label="После (+ Динамическое усиление)",
-            title="Шаг 4 — Динамическое усиление (0–10)",
-            hint_text=texts.WIZARD_DYNAMIC_HINT,
-            param_label="Динамическое усиление (подъём тихих согласных)",
-            min_value=0.0,
-            max_value=10.0,
-            step_size=0.5,
-            unit_fmt="{value:.1f} / 10",
-            match_mode="peak_loud",
-            audio_preprocessor=_dynamic_preview_preprocess,
-        )
-        self.dynamic_step.value_changed.connect(self._on_dynamic_changed)
+        self.dynamic_step = DynamicAutoStepWidget(self.repository, self.audio_backend)
+        self.dynamic_step.completed.connect(self._on_dynamic_completed)
 
-        self.volume_step = EnhancerStepWidget(
-            self.repository,
-            self.audio_backend,
-            settings_provider=self._preview_settings,
-            baseline_settings_provider=None,
-            before_label="До (исходный звук без обработки)",
-            after_label="После (весь профиль целиком)",
-            title="Шаг 5 — Минимально комфортная громкость (−18…+12 дБ) и финальное сравнение",
-            hint_text=texts.WIZARD_VOLUME_HINT,
-            param_label="Выходная громкость (дБ)",
-            min_value=-18.0,
-            max_value=12.0,
-            initial_value=0.0,
-            step_size=0.5,
-            unit_fmt="{value:+.1f} дБ",
-            match_rms=False,
-            match_mode="none",
-            show_gender_shortcuts=True,
-        )
-        self.volume_step.value_changed.connect(self._on_volume_changed)
+        self.volume_step = VolumeAutoStepWidget(self.repository, self.audio_backend)
+        self.volume_step.completed.connect(self._on_volume_completed)
+
+        self.done_step = WizardDoneWidget(self.repository, self.audio_backend)
+        self.done_step.apply_requested.connect(self.apply_settings)
 
         for widget in (
             self.eq_step,
@@ -170,221 +133,167 @@ class TuningWizardView(qw.QWidget):
             self.clarity_step,
             self.dynamic_step,
             self.volume_step,
+            self.done_step,
         ):
             self.stack.addWidget(widget)
 
-        self.apply_status_label = qw.QLabel(texts.WIZARD_APPLY_HINT)
-        self.apply_status_label.setWordWrap(True)
-        self.apply_status_label.setStyleSheet("color: #a1a1aa; font-size: 13px;")
-        root.addWidget(self.apply_status_label)
-
-        footer = qw.QHBoxLayout()
-        self.home_button = qw.QPushButton("На главную")
-        self.prev_button = qw.QPushButton("← Назад")
-        self.next_button = qw.QPushButton("Далее →")
-        self.apply_button = qw.QPushButton("Применить настройки")
-        self.apply_button.setMinimumHeight(44)
-        self.apply_button.setStyleSheet(
-            "font-size: 15px; font-weight: bold; background-color: #15803d; color: #ffffff;"
-        )
-
-        self.home_button.clicked.connect(self._on_home_clicked)
-        self.prev_button.clicked.connect(lambda: self.go_to_step(self.current_step() - 1))
-        self.next_button.clicked.connect(lambda: self.go_to_step(self.current_step() + 1))
-        self.apply_button.clicked.connect(self.apply_settings)
-
-        footer.addWidget(self.home_button)
-        footer.addStretch(1)
-        footer.addWidget(self.prev_button)
-        footer.addWidget(self.next_button)
-        footer.addWidget(self.apply_button)
-        root.addLayout(footer)
+    @property
+    def is_bypass_active(self) -> bool:
+        return self._bypass_active
 
     def current_step(self) -> int:
         return self.stack.currentIndex()
 
-    def go_to_step(self, index: int) -> None:
-        clamped = max(0, min(self.stack.count() - 1, index))
-        self._stop_previews()
-        if clamped != 0:
-            self.eq_step.abort_if_running()
-        if clamped != 1:
-            self.speech_tuning_step.abort_if_running()
-        else:
-            self.speech_tuning_step.set_draft_settings(
-                self.settings, baseline_eq_db=self._tone_baseline_eq_db
-            )
-        self.stack.setCurrentIndex(clamped)
-        for idx, lbl in enumerate(self._step_labels):
-            if idx == clamped:
-                lbl.setStyleSheet("font-weight: bold; color: #60a5fa;")
-            else:
-                lbl.setStyleSheet("color: #9ca3af;")
-        self.prev_button.setEnabled(clamped > 0)
-        self.next_button.setVisible(clamped < self.stack.count() - 1)
-        self.apply_button.setVisible(clamped == self.stack.count() - 1)
-        self.apply_status_label.setVisible(clamped == self.stack.count() - 1)
-
     def set_repository(self, repository: StimulusRepository | None) -> None:
         self.repository = repository
         self.speech_tuning_step.set_repository(repository)
-        for step in (self.clarity_step, self.dynamic_step, self.volume_step):
-            step.set_repository(repository)
+        self.clarity_step.set_repository(repository)
+        self.dynamic_step.set_repository(repository)
+        self.volume_step.set_repository(repository)
+        self.done_step.set_repository(repository)
 
     def set_live_stream(self, live_stream: LiveAudioStream | None) -> None:
         self.live_stream = live_stream
+        self.bypass_badge.setVisible(self._bypass_active and self.live_stream is not None)
 
-    def set_profile(self, profile: HearingProfile) -> None:
-        """Populate Step 1 EQ gains and measured_eq_db from a HearingProfile."""
-        measured = SoundEnhancerSettings.from_hearing_profile(profile, enabled=False)
+    def start_fresh_test(
+        self,
+        *,
+        headphones_model: str | None = None,
+        auto_play: bool = True,
+        tone_config: ToneSweepConfig | None = None,
+        speech_config: SpeechTuningConfig | None = None,
+        seed: int = 42,
+    ) -> None:
+        """Reset EQ/clarity/dynamic/volume strictly to 0, bypass live stream, start Step 1."""
+        self._abort_sessions_and_timers()
+        self._tone_config = tone_config
+        self._speech_config = speech_config
+        self._seed = seed
+        self._auto_play = auto_play
+        if headphones_model is not None:
+            self._headphones_model = headphones_model.strip() or "Walker WBT-83"
+
+        self.settings = SoundEnhancerSettings(
+            enabled=False,
+            headphones_model=self._headphones_model,
+        )
         self._tone_baseline_eq_db = {
-            "left": dict(measured.eq_left_db),
-            "right": dict(measured.eq_right_db),
+            "left": dict(self.settings.eq_left_db),
+            "right": dict(self.settings.eq_right_db),
         }
-        self.settings = self.settings.model_copy(
-            update={
-                "eq_left_db": dict(measured.eq_left_db),
-                "eq_right_db": dict(measured.eq_right_db),
-                "measured_eq_db": {
-                    "left": dict(measured.eq_left_db),
-                    "right": dict(measured.eq_right_db),
-                },
-                "headphones_model": measured.headphones_model,
-                "timestamp": measured.timestamp,
-            }
+        self.eq_step.set_headphones_model(self._headphones_model)
+        self._set_bypass(True)
+        self._update_header(0)
+        self.stack.setCurrentIndex(0)
+        self.eq_step.start_test(
+            config=tone_config,
+            auto_play=auto_play,
+            headphones_model=self._headphones_model,
         )
-        self.eq_step.set_headphones_model(measured.headphones_model)
-        self.eq_step.set_measured_eq(measured.eq_left_db, measured.eq_right_db, measured=True)
-        self.speech_tuning_step.set_draft_settings(
-            self.settings, baseline_eq_db=self._tone_baseline_eq_db
-        )
-
-    def load_settings(self, settings: SoundEnhancerSettings) -> None:
-        """Pre-fill wizard controls from existing SoundEnhancerSettings."""
-        self.settings = settings.model_copy(deep=True)
-        if settings.measured_eq_db is not None:
-            self._tone_baseline_eq_db = {
-                "left": dict(settings.measured_eq_db.get("left", settings.eq_left_db)),
-                "right": dict(settings.measured_eq_db.get("right", settings.eq_right_db)),
-            }
-        else:
-            self._tone_baseline_eq_db = {
-                "left": dict(settings.eq_left_db),
-                "right": dict(settings.eq_right_db),
-            }
-        self.eq_step.set_headphones_model(settings.headphones_model)
-        self.eq_step.set_measured_eq(
-            settings.eq_left_db,
-            settings.eq_right_db,
-            measured=settings.measured_eq_db is not None,
-        )
-        self.speech_tuning_step.set_draft_settings(
-            self.settings, baseline_eq_db=self._tone_baseline_eq_db
-        )
-        self.clarity_step.set_value(settings.clarity)
-        self.dynamic_step.set_value(settings.dynamic_boost)
-        self.volume_step.set_value(settings.volume_db)
 
     def build_final_settings(self) -> SoundEnhancerSettings:
         """Build validated enabled=True settings with all measured_* fields populated."""
         measured_eq = (
-            {
-                side: dict(gains)
-                for side, gains in self.settings.measured_eq_db.items()
-            }
+            {side: dict(gains) for side, gains in self.settings.measured_eq_db.items()}
             if self.settings.measured_eq_db is not None
             else {
                 "left": dict(self.settings.eq_left_db),
                 "right": dict(self.settings.eq_right_db),
             }
         )
-        clarity = self.clarity_step.value()
-        dynamic_boost = self.dynamic_step.value()
-        volume_db = self.volume_step.value()
         return SoundEnhancerSettings(
             enabled=True,
             eq_left_db=dict(self.settings.eq_left_db),
             eq_right_db=dict(self.settings.eq_right_db),
-            clarity=clarity,
-            dynamic_boost=dynamic_boost,
-            volume_db=volume_db,
-            headphones_model=self.eq_step.headphones_model(),
+            clarity=self.settings.clarity,
+            dynamic_boost=self.settings.dynamic_boost,
+            volume_db=self.settings.volume_db,
+            headphones_model=self._headphones_model,
             timestamp=datetime.now(UTC),
             measured_eq_db=measured_eq,
-            measured_clarity=clarity,
-            measured_dynamic_boost=dynamic_boost,
-            measured_volume_db=volume_db,
+            measured_clarity=self.settings.clarity,
+            measured_dynamic_boost=self.settings.dynamic_boost,
+            measured_volume_db=self.settings.volume_db,
         )
 
     def apply_settings(self) -> SoundEnhancerSettings:
-        """Save active_enhancer.json, hot-update live stream, and emit settings_applied."""
-        self._stop_previews()
+        """Save active_enhancer.json, update live stream, disable bypass, and emit signal."""
+        self.done_step.stop_preview()
         final = self.build_final_settings()
         saved_path = final.save_json(self.enhancer_path)
         self.settings = final
         self.last_saved_path = saved_path
         if self.live_stream is not None:
             self.live_stream.update_settings(final)
-            stream_note = " Живой поток обновлён."
-        else:
-            stream_note = ""
-        self.apply_status_label.setText(
-            f"Настройки применены и сохранены: {saved_path}.{stream_note}"
-        )
-        self.apply_status_label.setStyleSheet("color: #86efac; font-size: 13px;")
+        self._set_bypass(False)
         self.settings_applied.emit(final)
         return final
 
+    def cancel_and_close(self) -> None:
+        self.stop_all()
+        self.back_to_main_requested.emit()
+
     def stop_all(self) -> None:
+        self._abort_sessions_and_timers()
+        self._set_bypass(False)
+
+    def _abort_sessions_and_timers(self) -> None:
         self.eq_step.abort_if_running()
         self.speech_tuning_step.abort_if_running()
-        self._stop_previews()
+        self.clarity_step.abort_if_running()
+        self.dynamic_step.abort_if_running()
+        self.volume_step.abort_if_running()
+        self.done_step.stop_preview()
 
-    def _stop_previews(self) -> None:
-        for step in (self.clarity_step, self.dynamic_step, self.volume_step):
-            step.stop_preview()
+    def _set_bypass(self, bypassed: bool) -> None:
+        target = bool(bypassed)
+        if target != self._bypass_active:
+            self._bypass_active = target
+            if self.live_stream is not None:
+                self.live_stream.set_bypass(target)
+        self.bypass_badge.setVisible(self._bypass_active and self.live_stream is not None)
 
-    def _clarity_baseline_settings(self) -> SoundEnhancerSettings:
-        return self.settings.model_copy(
-            update={
-                "enabled": True,
-                "clarity": 0.0,
-                "dynamic_boost": 0.0,
-                "volume_db": 0.0,
-            }
+    def _update_header(self, index: int) -> None:
+        if index >= _DONE_INDEX:
+            self.step_label.setText("Готово")
+            self.step_progress.setValue(5)
+            self.close_button.setText("Закрыть")
+        else:
+            self.step_label.setText(f"Шаг {index + 1} из 5")
+            self.step_progress.setValue(index + 1)
+            self.close_button.setText("Отмена")
+
+    def _on_profile_measured(self, profile: HearingProfile) -> None:
+        measured = SoundEnhancerSettings.from_hearing_profile(profile, enabled=False)
+        self._headphones_model = measured.headphones_model
+        self._tone_baseline_eq_db = {
+            "left": dict(measured.eq_left_db),
+            "right": dict(measured.eq_right_db),
+        }
+        self.settings = SoundEnhancerSettings(
+            enabled=False,
+            eq_left_db=dict(measured.eq_left_db),
+            eq_right_db=dict(measured.eq_right_db),
+            clarity=0.0,
+            dynamic_boost=0.0,
+            volume_db=0.0,
+            headphones_model=measured.headphones_model,
+            timestamp=measured.timestamp,
+            measured_eq_db={
+                "left": dict(measured.eq_left_db),
+                "right": dict(measured.eq_right_db),
+            },
         )
-
-    def _clarity_after_settings(self) -> SoundEnhancerSettings:
-        return self.settings.model_copy(
-            update={
-                "enabled": True,
-                "clarity": self.clarity_step.value(),
-                "dynamic_boost": 0.0,
-                "volume_db": 0.0,
-            }
+        self.speech_tuning_step.set_draft_settings(
+            self.settings, baseline_eq_db=self._tone_baseline_eq_db
         )
-
-    def _dynamic_baseline_settings(self) -> SoundEnhancerSettings:
-        return self._clarity_after_settings()
-
-    def _dynamic_after_settings(self) -> SoundEnhancerSettings:
-        return self.settings.model_copy(
-            update={
-                "enabled": True,
-                "clarity": self.clarity_step.value(),
-                "dynamic_boost": self.dynamic_step.value(),
-                "volume_db": 0.0,
-            }
-        )
-
-    def _preview_settings(self) -> SoundEnhancerSettings:
-        return self.settings.model_copy(
-            update={
-                "enabled": True,
-                "clarity": self.clarity_step.value(),
-                "dynamic_boost": self.dynamic_step.value(),
-                "volume_db": self.volume_step.value(),
-            }
+        self._update_header(1)
+        self.stack.setCurrentIndex(1)
+        self.speech_tuning_step.start_session(
+            config=self._speech_config,
+            seed=self._seed,
+            auto_play=self._auto_play,
         )
 
     def _on_speech_tuning_completed(self, report: SpeechTuningReport) -> None:
@@ -394,32 +303,50 @@ class TuningWizardView(qw.QWidget):
             update={
                 "eq_left_db": tuned_left,
                 "eq_right_db": tuned_right,
+                "clarity": 0.0,
+                "dynamic_boost": 0.0,
+                "volume_db": 0.0,
                 "measured_eq_db": {"left": dict(tuned_left), "right": dict(tuned_right)},
             }
         )
-        self.eq_step.set_measured_eq(tuned_left, tuned_right, measured=True)
-        self.speech_tuning_step.set_draft_settings(
-            self.settings, baseline_eq_db=self._tone_baseline_eq_db
-        )
+        self._start_clarity_step()
 
     def _on_speech_tuning_skipped(self) -> None:
-        self.go_to_step(2)
+        self._start_clarity_step()
 
-    def _on_clarity_changed(self, value: float) -> None:
-        self.settings = self.settings.model_copy(
-            update={"clarity": value, "measured_clarity": value}
+    def _start_clarity_step(self) -> None:
+        eq_only = self.settings.model_copy(
+            update={"enabled": False, "clarity": 0.0, "dynamic_boost": 0.0, "volume_db": 0.0}
         )
+        self._update_header(2)
+        self.stack.setCurrentIndex(2)
+        self.clarity_step.start_session(eq_only, seed=self._seed, auto_play=self._auto_play)
 
-    def _on_dynamic_changed(self, value: float) -> None:
+    def _on_clarity_completed(self, clarity: float) -> None:
         self.settings = self.settings.model_copy(
-            update={"dynamic_boost": value, "measured_dynamic_boost": value}
+            update={"clarity": float(clarity), "measured_clarity": float(clarity)}
         )
+        base = self.settings.model_copy(update={"dynamic_boost": 0.0, "volume_db": 0.0})
+        self._update_header(3)
+        self.stack.setCurrentIndex(3)
+        self.dynamic_step.start_session(base, seed=self._seed, auto_play=self._auto_play)
 
-    def _on_volume_changed(self, value: float) -> None:
+    def _on_dynamic_completed(self, dynamic_boost: float) -> None:
         self.settings = self.settings.model_copy(
-            update={"volume_db": value, "measured_volume_db": value}
+            update={
+                "dynamic_boost": float(dynamic_boost),
+                "measured_dynamic_boost": float(dynamic_boost),
+            }
         )
+        base = self.settings.model_copy(update={"volume_db": 0.0})
+        self._update_header(4)
+        self.stack.setCurrentIndex(4)
+        self.volume_step.start_session(base, seed=self._seed, auto_play=self._auto_play)
 
-    def _on_home_clicked(self) -> None:
-        self.stop_all()
-        self.back_to_main_requested.emit()
+    def _on_volume_completed(self, volume_db: float) -> None:
+        self.settings = self.settings.model_copy(
+            update={"volume_db": float(volume_db), "measured_volume_db": float(volume_db)}
+        )
+        self.done_step.set_settings(self.settings)
+        self._update_header(_DONE_INDEX)
+        self.stack.setCurrentIndex(_DONE_INDEX)

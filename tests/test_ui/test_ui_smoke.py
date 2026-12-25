@@ -222,3 +222,6 @@ def test_run_smoke_cycle_exports_all_formats(qapp, tmp_path: Path) -> None:
     assert enhancer.enabled is True
     assert enhancer.eq_left_db != enhancer.eq_right_db
     assert enhancer.measured_eq_db is not None
+    assert enhancer.measured_clarity == pytest.approx(2.0)
+    assert enhancer.measured_dynamic_boost == pytest.approx(2.0)
+    assert enhancer.measured_volume_db == pytest.approx(-2.0)

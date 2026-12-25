@@ -333,22 +333,26 @@ def test_sound_control_autoload_valid_json_and_wizard_transfer(
     assert window.sound_control_view.eq_widget.gains()[0][6000] == pytest.approx(7.5)
     assert window.sound_control_view.applied_banner.isHidden()
 
-    # Open 5-step wizard from SoundControlView, set new profile and apply.
+    # Open minimalist 5-step auto wizard from SoundControlView -> resets to 0 & enables bypass.
     assert "минимальная" in window.sound_control_view.safety_hint_label.text().lower()
     window.sound_control_view.wizard_button.click()
     assert window.stack.currentWidget() is window.wizard_view
-    window.wizard_view.set_profile(_sample_profile())
-    window.wizard_view.clarity_step.set_value(8.0, emit=True)
-    window.wizard_view.dynamic_step.set_value(5.5, emit=True)
-    window.wizard_view.volume_step.set_value(1.5, emit=True)
-    window.wizard_view.go_to_step(4)
-    window.wizard_view.apply_button.click()
+    assert live_stream.is_bypassed is True
+    assert window.wizard_view.settings.clarity == 0.0
+    assert window.wizard_view.settings.volume_db == 0.0
 
-    # Live stream updated exactly once (no duplicate emit from SoundControlView sync).
+    # Complete wizard via profile + auto-step signals to validate transfer back to SoundControl.
+    window.wizard_view._on_profile_measured(_sample_profile())
+    window.wizard_view._on_speech_tuning_skipped()
+    window.wizard_view._on_clarity_completed(8.0)
+    window.wizard_view._on_dynamic_completed(5.5)
+    window.wizard_view._on_volume_completed(1.5)
+    assert window.wizard_view.current_step() == 5
+    window.wizard_view.done_step.apply_button.click()
+
+    # Bypass disabled, returned directly to SoundControlView, live stream updated once.
+    assert live_stream.is_bypassed is False
     assert len(live_stream.settings_history) == 1
-
-    # Return to SoundControlView and inspect visual transfer highlight + values.
-    window.wizard_view.home_button.click()
     assert window.stack.currentWidget() is window.sound_control_view
     sc = window.sound_control_view
     assert not sc.applied_banner.isHidden()
@@ -404,13 +408,14 @@ def test_system_tray_hides_window_keeps_live_stream_and_quits_cleanly(
     window.restore_from_tray()
     assert window.isVisible() is True
 
-    # Applying wizard settings syncs tray & live stream cleanly.
+    # Applying wizard settings syncs tray & live stream cleanly and disables bypass.
     window.sound_control_view.power_button.click()
     assert live_stream.is_running is False
     assert window.tray_toggle_action.isChecked() is False
     window.sound_control_view.wizard_button.click()
-    window.wizard_view.go_to_step(4)
-    window.wizard_view.apply_button.click()
+    assert live_stream.is_bypassed is True
+    window.wizard_view.done_step.apply_button.click()
+    assert live_stream.is_bypassed is False
     assert live_stream.is_running is True
     assert window.tray_toggle_action.isChecked() is True
 

@@ -9,6 +9,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from speechclarity.audio.backend import AudioBackend
 from speechclarity.core.tone_session import TonePrompt, ToneSweepConfig, ToneSweepSession
 from speechclarity.domain.models import EarChannel, SessionSettings
+from speechclarity.ui.signal_lamp_widget import SignalLampWidget, audio_duration_ms
 from speechclarity.ui.texts import TONE_TEST_HINT
 
 _EAR_LABELS: dict[EarChannel, str] = {
@@ -32,10 +33,12 @@ class TestView(qw.QWidget):
         self,
         audio_backend: AudioBackend,
         *,
+        minimal: bool = False,
         parent: qw.QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.audio_backend = audio_backend
+        self.minimal = minimal
         self.settings: SessionSettings | None = None
         self.tone_session: ToneSweepSession | None = None
         self._signal_token = 0
@@ -51,6 +54,12 @@ class TestView(qw.QWidget):
         root = qw.QVBoxLayout(self)
         root.setSpacing(14)
 
+        self.signal_lamp = SignalLampWidget("", diameter=64, active_color="#38bdf8")
+        self.signal_lamp.setVisible(self.minimal)
+        if self.minimal:
+            root.addStretch(1)
+            root.addWidget(self.signal_lamp, alignment=Qt.AlignmentFlag.AlignCenter)
+
         self.progress_label = qw.QLabel("Подготовка к проверке…")
         self.progress_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.progress_label.setStyleSheet("font-size: 20px; font-weight: bold;")
@@ -60,10 +69,10 @@ class TestView(qw.QWidget):
         self.progress_bar.setRange(0, 100)
         root.addWidget(self.progress_bar)
 
-        hint = qw.QLabel(TONE_TEST_HINT)
-        hint.setWordWrap(True)
-        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        root.addWidget(hint)
+        self.hint_label = qw.QLabel(TONE_TEST_HINT)
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(self.hint_label)
 
         self.signal_indicator = qw.QLabel("Ожидание запуска")
         self.signal_indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -88,16 +97,19 @@ class TestView(qw.QWidget):
         level_box.addWidget(self.level_bar)
         root.addLayout(level_box)
 
-        root.addStretch(1)
+        if not self.minimal:
+            root.addStretch(1)
 
         answer_row = qw.QHBoxLayout()
         answer_row.setSpacing(14)
-        self.not_heard_button = qw.QPushButton("Не слышу (сделать громче)")
+        self.not_heard_button = qw.QPushButton(
+            "Не слышу" if self.minimal else "Не слышу (сделать громче)"
+        )
         self.not_heard_button.setMinimumHeight(76)
         self.not_heard_button.setStyleSheet("font-size: 17px; font-weight: bold;")
         self.not_heard_button.clicked.connect(lambda: self.submit_response(False))
 
-        self.heard_button = qw.QPushButton("Слышу!")
+        self.heard_button = qw.QPushButton("Слышу" if self.minimal else "Слышу!")
         self.heard_button.setMinimumHeight(76)
         self.heard_button.setStyleSheet(
             "font-size: 18px; font-weight: bold; background-color: #15803d; color: #ffffff;"
@@ -127,6 +139,19 @@ class TestView(qw.QWidget):
         footer.addWidget(self.abort_button)
         footer.addStretch(1)
         root.addLayout(footer)
+
+        if self.minimal:
+            for w in (
+                self.progress_bar,
+                self.hint_label,
+                self.signal_indicator,
+                self.level_label,
+                self.level_bar,
+                self.replay_button,
+                self.auto_step_checkbox,
+                self.abort_button,
+            ):
+                w.setVisible(False)
 
     def _setup_shortcuts(self) -> None:
         self._shortcut_heard = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
@@ -162,7 +187,7 @@ class TestView(qw.QWidget):
             return None
         self.audio_backend.stop()
         prompt = self.tone_session.play_current(blocking=False)
-        self._flash_signal_indicator()
+        self._flash_signal_indicator(audio_duration_ms(prompt.audio, prompt.sample_rate_hz))
         return prompt
 
     def submit_response(self, heard: bool) -> None:
@@ -182,11 +207,19 @@ class TestView(qw.QWidget):
         self._auto_timer.stop()
         self._signal_token += 1
         self.audio_backend.stop()
+        self.signal_lamp.stop()
         self.tone_session = None
         self.test_aborted.emit()
 
     def _update_ui(self, prompt: TonePrompt, *, played: bool) -> None:
         assert self.tone_session is not None
+        if self.minimal:
+            self.progress_label.setText(_EAR_LABELS[prompt.ear])
+            if played:
+                self.signal_lamp.pulse_for(audio_duration_ms(prompt.audio, prompt.sample_rate_hz))
+            else:
+                self.signal_lamp.stop()
+            return
         self.progress_label.setText(
             f"{_EAR_LABELS[prompt.ear]} • Частота {prompt.band_index_in_ear} из "
             f"{prompt.bands_per_ear}: {prompt.band_hz} Гц"
@@ -203,13 +236,16 @@ class TestView(qw.QWidget):
         )
 
         if played:
-            self._flash_signal_indicator()
+            self._flash_signal_indicator(audio_duration_ms(prompt.audio, prompt.sample_rate_hz))
         else:
             self.signal_indicator.setText("Нажмите «Повторить этот же звук», чтобы прослушать")
 
-    def _flash_signal_indicator(self) -> None:
+    def _flash_signal_indicator(self, duration_ms: int = _SIGNAL_INDICATOR_MS) -> None:
         self._signal_token += 1
         token = self._signal_token
+        if self.minimal:
+            self.signal_lamp.pulse_for(duration_ms)
+            return
         self.signal_indicator.setText("🔊 Сейчас идёт звук…")
         self.signal_indicator.setStyleSheet(
             "background-color: #1d4ed8; color: #ffffff; font-size: 16px; "
@@ -259,6 +295,7 @@ class TestView(qw.QWidget):
     def _finish_session(self) -> None:
         self._auto_timer.stop()
         self._signal_token += 1
+        self.signal_lamp.stop()
         if self.tone_session is None or self.settings is None:
             return
         profile = self.tone_session.build_profile(

@@ -161,8 +161,6 @@ class MainWindow(QMainWindow):
             initial_state=enhancer_state,
         )
         self.active_enhancer_settings: SoundEnhancerSettings = self.sound_control_view.settings
-        if self.sound_control_view.loaded_from_disk:
-            self.wizard_view.load_settings(self.sound_control_view.settings)
 
         self.calibration_view.set_repository(self.repository)
         for view in (
@@ -296,14 +294,14 @@ class MainWindow(QMainWindow):
         current = self.stack.currentIndex()
         if current in (0, 2, 4):
             self._return_step_index = current
-        if self._has_unapplied_profile and self.last_profile is not None:
-            self.wizard_view.set_profile(self.last_profile)
-            self._has_unapplied_profile = False
         self.test_view.abort_session()
         self.report_view.stop_preview()
         self.sound_control_view.stop_preview()
         self.stack.setCurrentWidget(self.wizard_view)
         self._update_nav_styles()
+        self.wizard_view.start_fresh_test(
+            headphones_model=self.sound_control_view.headphones_model()
+        )
 
     def _on_start_test(self, settings: SessionSettings) -> None:
         if isinstance(self.audio_backend, SoundDeviceBackend):
@@ -334,6 +332,7 @@ class MainWindow(QMainWindow):
         )
         self.sound_control_view.ensure_live_stream_synced()
         self._sync_tray_state()
+        self.open_sound_control()
 
     def _on_wizard_closed(self) -> None:
         if self._return_step_index == 4:
@@ -378,11 +377,14 @@ def run_smoke_cycle(
 ) -> list[Path]:
     """Run an offline GUI smoke cycle and export results to results_dir."""
     from speechclarity.audio.fake_backend import FakeAudioBackend
+    from speechclarity.audio.live_stream import FakeLiveStream
 
     create_application([])
     backend = FakeAudioBackend()
+    live_stream = FakeLiveStream()
     window = MainWindow(
         audio_backend=backend,
+        live_stream=live_stream,
         dataset_dir=dataset_dir,
         results_dir=results_dir,
     )
@@ -415,42 +417,78 @@ def run_smoke_cycle(
     window.report_view.after_radio.setChecked(True)
     exported = window.report_view.export_all()
 
-    # Exercise SoundControlView -> 5-step TuningWizardView (including Step 2 skip + 4-AFC pass).
+    # Exercise SoundControlView -> minimalist auto 5-step TuningWizardView with bypass.
     window.open_sound_control()
     if window.stack.currentWidget() is not window.sound_control_view:
         raise RuntimeError("Failed to open SoundControlView during smoke cycle")
     window.sound_control_view.wizard_button.click()
     if window.stack.currentWidget() is not window.wizard_view:
         raise RuntimeError("Failed to open TuningWizardView from SoundControlView")
+    if not live_stream.is_bypassed:
+        raise RuntimeError("Wizard did not enable live_stream bypass on open")
 
-    window.wizard_view.next_button.click()
-    if window.wizard_view.current_step() != 1:
-        raise RuntimeError("Wizard did not advance to Step 2 (speech tuning)")
-    window.wizard_view.speech_tuning_step.skip_button.click()
-    if window.wizard_view.current_step() != 2:
-        raise RuntimeError("Skipping Step 2 did not advance to Step 3")
+    # Step 1: minimalist Tone L/R sweep
+    while window.wizard_view.current_step() == 0:
+        t_session = window.wizard_view.eq_step.test_view.tone_session
+        if t_session is None or t_session.current_prompt is None:
+            raise RuntimeError("Wizard Step 1 ended unexpectedly during smoke cycle")
+        t_prompt = t_session.current_prompt
+        target = -18.0 if (t_prompt.ear == "left" and t_prompt.band_hz >= 4000) else -32.0
+        if t_prompt.level_dbfs >= target:
+            window.wizard_view.eq_step.test_view.heard_button.click()
+        else:
+            window.wizard_view.eq_step.test_view.not_heard_button.click()
 
-    window.wizard_view.prev_button.click()
+    # Step 2: clean-speech 4-AFC syllables
     if window.wizard_view.current_step() != 1:
-        raise RuntimeError("Wizard did not return to Step 2")
-    window.wizard_view.speech_tuning_step.start_button.click()
-    while window.wizard_view.speech_tuning_step.is_running():
+        raise RuntimeError("Wizard did not auto-advance to Step 2")
+    while window.wizard_view.current_step() == 1:
         st_session = window.wizard_view.speech_tuning_step.session
         if st_session is None or st_session.current_prompt is None:
-            raise RuntimeError("Speech tuning session ended unexpectedly during smoke cycle")
+            raise RuntimeError("Wizard Step 2 ended unexpectedly during smoke cycle")
         st_prompt = st_session.current_prompt
         if st_prompt.ear == "left":
             window.wizard_view.speech_tuning_step.unheard_button.click()
         else:
             window.wizard_view.speech_tuning_step.submit_response(st_prompt.target_text)
 
-    window.wizard_view.next_button.click()
-    window.wizard_view.clarity_step.set_value(5.0, emit=True)
-    window.wizard_view.next_button.click()
-    window.wizard_view.dynamic_step.set_value(4.0, emit=True)
-    window.wizard_view.next_button.click()
-    window.wizard_view.volume_step.set_value(1.5, emit=True)
-    window.wizard_view.apply_button.click()
+    # Step 3: Clarity blind A/B
+    if window.wizard_view.current_step() != 2:
+        raise RuntimeError("Wizard did not auto-advance to Step 3")
+    c_session = window.wizard_view.clarity_step.session
+    if c_session is None or c_session.current_prompt is None:
+        raise RuntimeError("Wizard Step 3 failed to start")
+    higher = c_session.current_prompt.higher_side
+    (
+        window.wizard_view.clarity_step.choice_a_button
+        if higher == "A"
+        else window.wizard_view.clarity_step.choice_b_button
+    ).click()
+    window.wizard_view.clarity_step.choice_same_button.click()
+
+    # Step 4: Dynamic boost
+    if window.wizard_view.current_step() != 3:
+        raise RuntimeError("Wizard did not auto-advance to Step 4")
+    window.wizard_view.dynamic_step.too_quiet_button.click()
+    window.wizard_view.dynamic_step.comfortable_button.click()
+
+    # Step 5: Volume comfort
+    if window.wizard_view.current_step() != 4:
+        raise RuntimeError("Wizard did not auto-advance to Step 5")
+    window.wizard_view.volume_step.louder_button.click()
+    window.wizard_view.volume_step.comfortable_button.click()
+
+    # Done screen: toggle Before/After and Apply
+    if window.wizard_view.current_step() != 5:
+        raise RuntimeError("Wizard did not auto-advance to Done screen")
+    window.wizard_view.done_step.before_button.click()
+    window.wizard_view.done_step.after_button.click()
+    window.wizard_view.done_step.apply_button.click()
+
+    if live_stream.is_bypassed:
+        raise RuntimeError("Wizard did not disable live_stream bypass after Apply")
+    if window.stack.currentWidget() is not window.sound_control_view:
+        raise RuntimeError("Applying wizard settings did not return to SoundControlView")
 
     enhancer_path = Path(results_dir) / ACTIVE_ENHANCER_FILENAME
     if not enhancer_path.exists():
@@ -458,10 +496,6 @@ def run_smoke_cycle(
     saved_enhancer = SoundEnhancerSettings.load_json(enhancer_path)
     if not saved_enhancer.enabled or saved_enhancer.eq_left_db == saved_enhancer.eq_right_db:
         raise RuntimeError("Smoke cycle did not persist enabled asymmetric L/R profile")
-
-    window.wizard_view.home_button.click()
-    if window.stack.currentWidget() is not window.sound_control_view:
-        raise RuntimeError("Wizard home button did not return to SoundControlView")
 
     window.close()
     return exported
