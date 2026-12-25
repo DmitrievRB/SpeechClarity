@@ -79,11 +79,13 @@ class PreviewBarWidget(qw.QGroupBox):
         mono = self.repository.load_audio(stim_id)
         sr = self.repository.sample_rate_hz or SAMPLE_RATE_HZ
         corrected = self.after_radio.isChecked()
+        # render_enhancer_preview always pans mono to stereo (N, 2) before apply_enhancer,
+        # so independent L/R EQ filters (_sos_left / _sos_right) are always applied.
         rendered = render_enhancer_preview(
             mono,
             self._settings_provider(),
             corrected=corrected,
-            match_rms=False,
+            match_mode="none",
             sample_rate_hz=sr,
         )
         self.last_rendered_audio = rendered

@@ -119,7 +119,7 @@ class MainWindow(QMainWindow):
             steps_row.addWidget(lbl)
             self._step_labels.append(lbl)
         steps_row.addStretch(1)
-        self.open_wizard_button = QPushButton("4-этапная настройка звука")
+        self.open_wizard_button = QPushButton("5-этапная настройка звука")
         self.open_wizard_button.clicked.connect(self.open_tuning_wizard)
         steps_row.addWidget(self.open_wizard_button)
         layout.addLayout(steps_row)

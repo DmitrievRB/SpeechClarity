@@ -79,7 +79,7 @@ class SoundControlView(qw.QWidget):
         self.headphones_combo.setEditable(True)
         self.headphones_combo.addItems(texts.HEADPHONE_PRESETS)
         self.headphones_combo.currentTextChanged.connect(self._on_headphones_changed)
-        self.wizard_button = qw.QPushButton("4-этапный тест")
+        self.wizard_button = qw.QPushButton("5-этапный тест")
         self.wizard_button.setStyleSheet(
             "font-weight: bold; background-color: #2563eb; color: #fff; padding: 6px 12px;"
         )
@@ -134,6 +134,10 @@ class SoundControlView(qw.QWidget):
         self.summary_label.setWordWrap(True)
         self.summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         summary_layout.addWidget(self.summary_label)
+        self.safety_hint_label = qw.QLabel(texts.VOLUME_SAFETY_HINT)
+        self.safety_hint_label.setWordWrap(True)
+        self.safety_hint_label.setStyleSheet("color: #93c5fd; font-size: 11px;")
+        summary_layout.addWidget(self.safety_hint_label)
         bottom.addWidget(summary_group, 3)
 
         self.preview_bar = PreviewBarWidget(

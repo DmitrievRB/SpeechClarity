@@ -1,4 +1,4 @@
-"""Step 1 widget of the 4-step enhancer tuning wizard (reuses TestView)."""
+"""Step 1 widget of the 5-step enhancer tuning wizard (reuses TestView)."""
 
 from __future__ import annotations
 
@@ -136,7 +136,8 @@ class EqStepWidget(qw.QWidget):
         if measured:
             self.start_test_button.setText("Повторить тест частот (L/R)")
             self.status_label.setText(
-                "Замер L/R выполнен по 6 полосам (500–6000 Гц). Можно перейти к шагу 2 «Чёткость»."
+                "Замер L/R выполнен по 6 полосам (500–6000 Гц). "
+                "Можно перейти к шагу 2 «Речевая доводка»."
             )
 
     def _on_test_completed(self, profile: HearingProfile) -> None:

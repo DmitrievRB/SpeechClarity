@@ -48,6 +48,7 @@ class EqCurveWidget(qw.QGroupBox):
         super().__init__("Графический эквалайзер (500 Гц – 6 кГц)", parent)
         self._left_db: dict[int, float] = {b: 0.0 for b in DEFAULT_BANDS_HZ}
         self._right_db: dict[int, float] = {b: 0.0 for b in DEFAULT_BANDS_HZ}
+        self._linked_anchor_db: dict[int, float] = {b: 0.0 for b in DEFAULT_BANDS_HZ}
         self._mode: EqEditMode = "linked"
         self.sliders: dict[int, qw.QSlider] = {}
         self.value_labels: dict[int, qw.QLabel] = {}
@@ -82,6 +83,10 @@ class EqCurveWidget(qw.QGroupBox):
         header.addStretch(1)
         header.addWidget(self.reset_button)
         root.addLayout(header)
+
+        self.lr_status_label = qw.QLabel("")
+        self.lr_status_label.setWordWrap(True)
+        root.addWidget(self.lr_status_label)
 
         content = qw.QHBoxLayout()
         content.setSpacing(12)
@@ -178,6 +183,16 @@ class EqCurveWidget(qw.QGroupBox):
             target.blockSignals(False)
         self._refresh_sliders()
 
+    def max_lr_diff_db(self) -> float:
+        """Return maximum absolute L/R gain difference across all EQ bands."""
+        return round(
+            max(abs(self._left_db[b] - self._right_db[b]) for b in DEFAULT_BANDS_HZ), 2
+        )
+
+    def is_asymmetric(self) -> bool:
+        """Return True when left and right EQ profiles differ by at least 0.5 dB."""
+        return self.max_lr_diff_db() >= 0.5
+
     def gains(self) -> tuple[dict[int, float], dict[int, float]]:
         return dict(self._left_db), dict(self._right_db)
 
@@ -217,14 +232,38 @@ class EqCurveWidget(qw.QGroupBox):
             return self._right_db[band]
         return _clamp_db((self._left_db[band] + self._right_db[band]) * 0.5)
 
+    def _refresh_lr_status(self) -> None:
+        max_diff = self.max_lr_diff_db()
+        if max_diff >= 0.5:
+            self.lr_status_label.setText(
+                f"Профили L и R индивидуальны (макс. разница {max_diff:.1f} дБ). "
+                "В режиме «L + R» оба уха сдвигаются с сохранением разницы; "
+                "для правки одного уха выберите «Левое (L)» или «Правое (R)»."
+            )
+            self.lr_status_label.setStyleSheet(
+                "color: #34d399; font-size: 11px; font-weight: bold;"
+            )
+        else:
+            self.lr_status_label.setText("Профили L и R симметричны (разница < 0.5 дБ).")
+            self.lr_status_label.setStyleSheet("color: #a1a1aa; font-size: 11px;")
+
+    def _refresh_band_tooltip(self, band: int) -> None:
+        tip = f"{band} Гц — L: {self._left_db[band]:+.1f} дБ / R: {self._right_db[band]:+.1f} дБ"
+        self.sliders[band].setToolTip(tip)
+        self.value_labels[band].setToolTip(tip)
+
     def _refresh_sliders(self) -> None:
         for band in DEFAULT_BANDS_HZ:
             val = self._displayed_value(band)
+            tick = _db_to_tick(val)
             slider = self.sliders[band]
             slider.blockSignals(True)
-            slider.setValue(_db_to_tick(val))
+            slider.setValue(tick)
             slider.blockSignals(False)
+            self._linked_anchor_db[band] = _tick_to_db(tick)
             self.value_labels[band].setText(f"{val:+.1f}" if abs(val) >= 0.05 else "0.0")
+            self._refresh_band_tooltip(band)
+        self._refresh_lr_status()
 
     def _refresh_plot(self) -> None:
         xs = list(DEFAULT_BANDS_HZ)
@@ -233,10 +272,33 @@ class EqCurveWidget(qw.QGroupBox):
 
     def _on_slider_moved(self, band: int, tick: int) -> None:
         val = _tick_to_db(tick)
-        if self._mode in ("linked", "left"):
+        if self._mode == "linked":
+            raw_delta = val - self._linked_anchor_db[band]
+            l_cur = self._left_db[band]
+            r_cur = self._right_db[band]
+            min_delta = max(-12.0 - l_cur, -12.0 - r_cur)
+            max_delta = min(12.0 - l_cur, 12.0 - r_cur)
+            delta = max(min_delta, min(max_delta, raw_delta))
+            self._left_db[band] = _clamp_db(l_cur + delta)
+            self._right_db[band] = _clamp_db(r_cur + delta)
+            shown = self._displayed_value(band)
+            if abs(delta - raw_delta) > 1e-6:
+                snapped = _db_to_tick(shown)
+                slider = self.sliders[band]
+                slider.blockSignals(True)
+                slider.setValue(snapped)
+                slider.blockSignals(False)
+                self._linked_anchor_db[band] = _tick_to_db(snapped)
+            else:
+                self._linked_anchor_db[band] = val
+        elif self._mode == "left":
             self._left_db[band] = val
-        if self._mode in ("linked", "right"):
+            shown = val
+        else:
             self._right_db[band] = val
-        self.value_labels[band].setText(f"{val:+.1f}" if abs(val) >= 0.05 else "0.0")
+            shown = val
+        self.value_labels[band].setText(f"{shown:+.1f}" if abs(shown) >= 0.05 else "0.0")
+        self._refresh_band_tooltip(band)
+        self._refresh_lr_status()
         self._refresh_plot()
         self.eq_changed.emit(dict(self._left_db), dict(self._right_db))

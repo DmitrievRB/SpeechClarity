@@ -11,8 +11,38 @@ from PySide6.QtCore import Qt, Signal
 from speechclarity.audio.backend import AudioBackend
 from speechclarity.config import SAMPLE_RATE_HZ
 from speechclarity.core.stimuli import StimulusRepository
-from speechclarity.domain.models import SoundEnhancerSettings
-from speechclarity.ui.audio_helpers import list_preview_stimuli, render_enhancer_preview
+from speechclarity.domain.models import SoundEnhancerSettings, Stimulus
+from speechclarity.ui.audio_helpers import (
+    PreviewMatchMode,
+    list_preview_stimuli,
+    render_enhancer_preview,
+)
+
+
+def _match_mode_description(mode: PreviewMatchMode) -> str:
+    if mode == "midband":
+        return (
+            "Честное сравнение: выровнена середина (300–2000 Гц), "
+            "поэтому подъём ВЧ от «Чёткости» слышен напрямую."
+        )
+    if mode == "peak_loud":
+        return (
+            "Честное сравнение: выровнены громкие пики (90%), "
+            "поэтому подъём тихих согласных и тихой речи слышен напрямую."
+        )
+    if mode == "rms":
+        return "Честное сравнение: громкость «После» автоматически выровнена к «До»."
+    return "Прямое сравнение громкости: выходной уровень меняется в реальных дБ."
+
+
+def _match_mode_short_label(mode: PreviewMatchMode, volume_db: float) -> str:
+    if mode == "midband":
+        return "выровнена середина 300–2000 Гц"
+    if mode == "peak_loud":
+        return "выровнены громкие пики (90%)"
+    if mode == "rms":
+        return "RMS выровнен"
+    return f"выход {volume_db:+.1f} дБ"
 
 
 class EnhancerStepWidget(qw.QWidget):
@@ -38,6 +68,9 @@ class EnhancerStepWidget(qw.QWidget):
         step_size: float = 0.5,
         unit_fmt: str = "{value:.1f} / 10",
         match_rms: bool = True,
+        match_mode: PreviewMatchMode | None = None,
+        stimuli_provider: Callable[[StimulusRepository | None], list[Stimulus]] | None = None,
+        audio_preprocessor: Callable[[np.ndarray, int], np.ndarray] | None = None,
         show_gender_shortcuts: bool = False,
         parent: qw.QWidget | None = None,
     ) -> None:
@@ -46,13 +79,18 @@ class EnhancerStepWidget(qw.QWidget):
         self.audio_backend = audio_backend
         self._settings_provider = settings_provider
         self._baseline_settings_provider = baseline_settings_provider
+        self._stimuli_provider = stimuli_provider
+        self._audio_preprocessor = audio_preprocessor
         self._before_label = before_label
         self._after_label = after_label
         self.min_value = float(min_value)
         self.max_value = float(max_value)
         self.step_size = float(step_size)
         self._unit_fmt = unit_fmt
-        self.match_rms = match_rms
+        self.match_mode: PreviewMatchMode = (
+            match_mode if match_mode is not None else ("rms" if match_rms else "none")
+        )
+        self.match_rms = self.match_mode != "none"
         self._show_gender_shortcuts = show_gender_shortcuts
         self._preview_active = False
         self._listened_by_gender: dict[str, set[str]] = {"female": set(), "male": set()}
@@ -75,12 +113,7 @@ class EnhancerStepWidget(qw.QWidget):
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        rms_text = (
-            "Честное сравнение: громкость «После» автоматически выровнена к «До»."
-            if self.match_rms
-            else "Прямое сравнение громкости: выходной уровень меняется в реальных дБ."
-        )
-        self.rms_mode_label = qw.QLabel(rms_text)
+        self.rms_mode_label = qw.QLabel(_match_mode_description(self.match_mode))
         self.rms_mode_label.setWordWrap(True)
         self.rms_mode_label.setStyleSheet("color: #93c5fd; font-size: 13px;")
         root.addWidget(self.rms_mode_label)
@@ -107,6 +140,7 @@ class EnhancerStepWidget(qw.QWidget):
         combo_row = qw.QHBoxLayout()
         self.prev_phrase_button = qw.QPushButton("◀ Пред.")
         self.preview_combo = qw.QComboBox()
+        self.preview_combo.currentIndexChanged.connect(self._on_phrase_changed)
         self.next_phrase_button = qw.QPushButton("След. ▶")
         self.prev_phrase_button.clicked.connect(lambda: self._step_phrase(-1))
         self.next_phrase_button.clicked.connect(lambda: self._step_phrase(1))
@@ -172,12 +206,19 @@ class EnhancerStepWidget(qw.QWidget):
 
     def set_repository(self, repository: StimulusRepository | None) -> None:
         self.repository = repository
+        self.preview_combo.blockSignals(True)
         self.preview_combo.clear()
         self._stim_genders.clear()
-        for stim in list_preview_stimuli(repository):
+        provider = self._stimuli_provider or list_preview_stimuli
+        for stim in provider(repository):
             tag = "Жен." if stim.voice_gender == "female" else "Муж."
-            self.preview_combo.addItem(f"[{tag}] {stim.text}", stim.id)
+            if stim.test_type in ("minimal_pair", "logatome") and stim.freq_band_hz:
+                label = f"[{tag}, {stim.freq_band_hz} Гц] {stim.text}"
+            else:
+                label = f"[{tag}] {stim.text}"
+            self.preview_combo.addItem(label, stim.id)
             self._stim_genders[stim.id] = stim.voice_gender
+        self.preview_combo.blockSignals(False)
         self._refresh_listened_label()
 
     def set_correction_enabled(self, enabled: bool) -> None:
@@ -203,19 +244,26 @@ class EnhancerStepWidget(qw.QWidget):
         return False
 
     def play_preview(self, *, blocking: bool = False) -> bool:
-        mono, sr, stim_id = self._load_selected_mono()
-        if mono is None:
+        raw_mono, sr, stim_id = self._load_selected_mono()
+        if raw_mono is None:
             self.status_label.setText("Нет доступных контрольных фраз в аудиобазе.")
             return False
+        mono = (
+            self._audio_preprocessor(raw_mono, sr)
+            if self._audio_preprocessor is not None
+            else raw_mono
+        )
         self.audio_backend.stop()
         corrected = self.is_correction_enabled()
         settings = self._settings_provider()
+        # render_enhancer_preview always pans mono to stereo (N, 2) before apply_enhancer,
+        # so independent L/R EQ filters (_sos_left / _sos_right) are always applied.
         if corrected:
             rendered = render_enhancer_preview(
                 mono,
                 settings,
                 corrected=True,
-                match_rms=self.match_rms,
+                match_mode=self.match_mode,
                 sample_rate_hz=sr,
             )
             mode_txt = self._after_label
@@ -224,7 +272,7 @@ class EnhancerStepWidget(qw.QWidget):
                 mono,
                 self._baseline_settings_provider(),
                 corrected=True,
-                match_rms=self.match_rms,
+                match_mode=self.match_mode,
                 sample_rate_hz=sr,
             )
             mode_txt = self._before_label
@@ -233,7 +281,7 @@ class EnhancerStepWidget(qw.QWidget):
                 mono,
                 settings,
                 corrected=False,
-                match_rms=self.match_rms,
+                match_mode=self.match_mode,
                 sample_rate_hz=sr,
             )
             mode_txt = self._before_label
@@ -243,8 +291,8 @@ class EnhancerStepWidget(qw.QWidget):
         if stim_id and stim_id in self._stim_genders:
             self._listened_by_gender[self._stim_genders[stim_id]].add(stim_id)
             self._refresh_listened_label()
-        rms_txt = "RMS выровнен" if self.match_rms else f"выход {settings.volume_db:+.1f} дБ"
-        self.status_label.setText(f"Воспроизведение: {mode_txt} • {rms_txt}")
+        mode_note = _match_mode_short_label(self.match_mode, settings.volume_db)
+        self.status_label.setText(f"Воспроизведение: {mode_txt} • {mode_note}")
         return True
 
     def stop_preview(self) -> None:
@@ -265,6 +313,8 @@ class EnhancerStepWidget(qw.QWidget):
         if count == 0:
             return
         self.preview_combo.setCurrentIndex((self.preview_combo.currentIndex() + delta) % count)
+
+    def _on_phrase_changed(self, _index: int) -> None:
         if self._preview_active:
             self.play_preview(blocking=False)
 

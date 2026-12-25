@@ -82,13 +82,16 @@ def _describe_eq(settings: SoundEnhancerSettings) -> str:
     if not parts:
         parts.append("умеренная точечная коррекция по полосам")
 
-    if max_asym >= 2.0:
+    if max_asym >= 0.5:
         left_mean = sum(left[b] for b in DEFAULT_BANDS_HZ) / len(DEFAULT_BANDS_HZ)
         right_mean = sum(right[b] for b in DEFAULT_BANDS_HZ) / len(DEFAULT_BANDS_HZ)
         stronger = "левое ухо" if left_mean >= right_mean else "правое ухо"
-        parts.append(f"асимметрия L/R до {max_asym:.1f} дБ (сильнее усилено {stronger})")
+        parts.append(
+            f"индивидуальные L/R профили — асимметрия L/R до {max_asym:.1f} дБ "
+            f"(сильнее усилено {stronger})"
+        )
     else:
-        parts.append("баланс L/R почти симметричный")
+        parts.append("баланс L/R симметричный (разница < 0.5 дБ)")
 
     return "Эквалайзер: " + "; ".join(parts) + "."
 
@@ -147,6 +150,29 @@ def _describe_measured_diff(settings: SoundEnhancerSettings) -> str | None:
     return "Ручные правки относительно теста: " + ", ".join(diffs) + "."
 
 
+def _describe_volume_safety(settings: SoundEnhancerSettings) -> str:
+    has_compensation = (
+        any(abs(settings.eq_left_db[b]) >= 0.5 for b in DEFAULT_BANDS_HZ)
+        or any(abs(settings.eq_right_db[b]) >= 0.5 for b in DEFAULT_BANDS_HZ)
+        or settings.clarity >= 0.5
+        or settings.dynamic_boost >= 0.5
+    )
+    if settings.volume_db > 6.0:
+        return (
+            f"Безопасность громкости: высокий уровень ({settings.volume_db:+.1f} дБ) — "
+            "попробуйте снизить общую громкость за счёт точной доводки L/R EQ и Чёткости."
+        )
+    if settings.volume_db <= 0.0 and has_compensation:
+        return (
+            "Безопасность громкости: щадящий уровень — разборчивость поддерживается "
+            "индивидуальной частотной коррекцией без лишнего подъёма громкости."
+        )
+    return (
+        "Безопасность громкости: старайтесь держать минимально комфортную громкость, "
+        "опираясь на индивидуальные L/R частоты."
+    )
+
+
 def format_enhancer_summary(settings: SoundEnhancerSettings) -> str:
     """Build a human-readable Russian summary of active enhancer settings."""
     state = "Вкл" if settings.enabled else "Выкл"
@@ -159,12 +185,13 @@ def format_enhancer_summary(settings: SoundEnhancerSettings) -> str:
             f"{_describe_dynamic(settings.dynamic_boost)}."
         ),
         f"Громкость: {_describe_volume(settings.volume_db)}.",
+        _describe_volume_safety(settings),
     ]
     diff_line = _describe_measured_diff(settings)
     if diff_line:
         lines.append(diff_line)
     else:
-        lines.append("Тест ещё не проводился — можно пройти 4-этапную настройку.")
+        lines.append("Тест ещё не проводился — можно пройти 5-этапную настройку.")
     return "\n".join(lines)
 
 

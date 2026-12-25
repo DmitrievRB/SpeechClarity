@@ -136,6 +136,48 @@ def test_eq_curve_widget_modes_non_destructive_switch_and_reset(qapp) -> None:
     assert list(right_y)[4] == pytest.approx(0.0)
 
 
+def test_eq_curve_widget_linked_preserves_lr_delta_and_indicator(qapp) -> None:
+    widget = EqCurveWidget()
+    assert widget.is_asymmetric() is False
+    assert "симметрич" in widget.lr_status_label.text().lower()
+
+    widget.set_gains(
+        {2000: -10.0, 4000: 7.0, 6000: 10.0},
+        {2000: -6.0, 4000: 4.0, 6000: 6.0},
+        emit=False,
+    )
+    assert widget.is_asymmetric() is True
+    assert widget.max_lr_diff_db() == pytest.approx(4.0)
+    assert "индивидуальны" in widget.lr_status_label.text().lower()
+
+    # In linked mode, shifting 4 kHz from 5.5 (tick 11) to 6.5 (tick 13) adds +1.0 to both ears.
+    widget.sliders[4000].setValue(13)
+    left, right = widget.gains()
+    assert left[4000] == pytest.approx(8.0)
+    assert right[4000] == pytest.approx(5.0)
+    assert left[4000] - right[4000] == pytest.approx(3.0)
+
+    # Upper rail clamp preserves interaural delta and snaps slider to actual mean (10.0 -> tick 20).
+    widget.sliders[6000].setValue(24)
+    left, right = widget.gains()
+    assert left[6000] == pytest.approx(12.0)
+    assert right[6000] == pytest.approx(8.0)
+    assert left[6000] - right[6000] == pytest.approx(4.0)
+    assert widget.sliders[6000].value() == 20
+
+    # Lower rail clamp preserves interaural delta symmetrically.
+    widget.sliders[2000].setValue(-24)
+    left, right = widget.gains()
+    assert left[2000] == pytest.approx(-12.0)
+    assert right[2000] == pytest.approx(-8.0)
+    assert right[2000] - left[2000] == pytest.approx(4.0)
+
+    # Full linked reset restores symmetry and updates indicator.
+    widget.reset_button.click()
+    assert widget.is_asymmetric() is False
+    assert "симметрич" in widget.lr_status_label.text().lower()
+
+
 def test_sound_control_power_toggle_hot_updates_and_autosave(
     qapp, repo: StimulusRepository, tmp_path: Path
 ) -> None:
@@ -219,24 +261,41 @@ def test_sound_control_vbcable_missing_fallback_and_corrupt_json(
     assert view.play_preview(blocking=False) is True
     before_audio = backend.played[-1].audio
 
-    view.eq_widget.sliders[4000].setValue(12)  # +6.0 dB
+    view.eq_widget.left_radio.setChecked(True)
+    view.eq_widget.sliders[4000].setValue(16)  # +8.0 dB L
+    view.eq_widget.right_radio.setChecked(True)
+    view.eq_widget.sliders[4000].setValue(-8)  # -4.0 dB R
     view.after_radio.setChecked(True)
     assert view.play_preview(blocking=False) is True
     after_audio = backend.played[-1].audio
+    assert after_audio.ndim == 2 and after_audio.shape[1] == 2
     assert not np.allclose(before_audio, after_audio)
+    assert not np.allclose(after_audio[:, 0], after_audio[:, 1])
     assert float(np.max(np.abs(after_audio))) <= 1.0
 
 
 def test_profile_summary_flat_asymmetric_and_measured_diff() -> None:
     flat_text = format_enhancer_summary(SoundEnhancerSettings())
     assert "ровный" in flat_text.lower()
+    assert "5-этапную" in flat_text.lower()
+    assert "безопасность громкости" in flat_text.lower()
     assert "тест ещё не проводился" in flat_text.lower()
+
+    subtle_asym = SoundEnhancerSettings(
+        eq_left_db={4000: 1.0}, eq_right_db={4000: 0.5}, volume_db=0.0
+    )
+    subtle_text = format_enhancer_summary(subtle_asym)
+    assert "индивидуальные l/r" in subtle_text.lower()
+    assert "щадящий уровень" in subtle_text.lower()
 
     measured = _sample_settings()
     exact_text = format_enhancer_summary(measured)
     assert "подъём высоких частот" in exact_text.lower()
     assert "асимметрия" in exact_text.lower()
     assert "точно совпадают" in exact_text.lower()
+
+    loud_text = format_enhancer_summary(measured.model_copy(update={"volume_db": 8.0}))
+    assert "высокий уровень" in loud_text.lower()
 
     tweaked = measured.model_copy(
         update={
@@ -274,14 +333,15 @@ def test_sound_control_autoload_valid_json_and_wizard_transfer(
     assert window.sound_control_view.eq_widget.gains()[0][6000] == pytest.approx(7.5)
     assert window.sound_control_view.applied_banner.isHidden()
 
-    # Open 4-step wizard from SoundControlView, set new profile and apply.
+    # Open 5-step wizard from SoundControlView, set new profile and apply.
+    assert "минимальная" in window.sound_control_view.safety_hint_label.text().lower()
     window.sound_control_view.wizard_button.click()
     assert window.stack.currentWidget() is window.wizard_view
     window.wizard_view.set_profile(_sample_profile())
     window.wizard_view.clarity_step.set_value(8.0, emit=True)
     window.wizard_view.dynamic_step.set_value(5.5, emit=True)
     window.wizard_view.volume_step.set_value(1.5, emit=True)
-    window.wizard_view.go_to_step(3)
+    window.wizard_view.go_to_step(4)
     window.wizard_view.apply_button.click()
 
     # Live stream updated exactly once (no duplicate emit from SoundControlView sync).
@@ -349,7 +409,7 @@ def test_system_tray_hides_window_keeps_live_stream_and_quits_cleanly(
     assert live_stream.is_running is False
     assert window.tray_toggle_action.isChecked() is False
     window.sound_control_view.wizard_button.click()
-    window.wizard_view.go_to_step(3)
+    window.wizard_view.go_to_step(4)
     window.wizard_view.apply_button.click()
     assert live_stream.is_running is True
     assert window.tray_toggle_action.isChecked() is True
