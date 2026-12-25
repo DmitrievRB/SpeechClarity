@@ -1,0 +1,436 @@
+"""Main window and GUI entry point for SpeechClarity."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Literal
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QCloseEvent, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QStackedWidget,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
+
+from speechclarity.audio.backend import AudioBackend
+from speechclarity.audio.live_stream import LiveAudioStream
+from speechclarity.audio.sounddevice_backend import SoundDeviceBackend
+from speechclarity.config import DATASET_DIR, RESULTS_DIR
+from speechclarity.core.stimuli import StimulusRepository
+from speechclarity.domain.models import (
+    ACTIVE_ENHANCER_FILENAME,
+    HearingProfile,
+    SessionSettings,
+    SoundEnhancerSettings,
+)
+from speechclarity.ui.autostart import is_autostart_enabled, set_autostart_enabled
+from speechclarity.ui.calibration_view import CalibrationView
+from speechclarity.ui.enhancer_summary import load_active_enhancer_settings
+from speechclarity.ui.report_view import ReportView
+from speechclarity.ui.sound_control_view import SoundControlView
+from speechclarity.ui.test_view import TestView
+from speechclarity.ui.texts import APP_TITLE
+from speechclarity.ui.wizard_view import TuningWizardView
+
+StartViewMode = Literal["calibration", "sound_control"]
+
+
+def _make_tray_icon(enabled: bool) -> QIcon:
+    pixmap = QPixmap(32, 32)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setBrush(QColor("#16a34a" if enabled else "#52525b"))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawEllipse(1, 1, 30, 30)
+    painter.setPen(QColor("#ffffff"))
+    font = QFont("Segoe UI", 10)
+    font.setBold(True)
+    painter.setFont(font)
+    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "SC")
+    painter.end()
+    return QIcon(pixmap)
+
+
+class MainWindow(QMainWindow):
+    """Top-level window hosting FXSound-style Sound Control, Wizard, and legacy flow."""
+
+    def __init__(
+        self,
+        *,
+        repository: StimulusRepository | None = None,
+        audio_backend: AudioBackend | None = None,
+        live_stream: LiveAudioStream | None = None,
+        dataset_dir: Path = DATASET_DIR,
+        results_dir: Path = RESULTS_DIR,
+        start_view: StartViewMode = "calibration",
+        enable_tray: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(APP_TITLE)
+        self.resize(980, 740)
+
+        self.audio_backend: AudioBackend = audio_backend or SoundDeviceBackend()
+        self.live_stream = live_stream
+        self.results_dir = Path(results_dir)
+        self.dataset_load_error: str | None = None
+        self.last_profile: HearingProfile | None = None
+        self._has_unapplied_profile = False
+        self._return_step_index = 4 if start_view == "sound_control" else 0
+        self._enable_tray = enable_tray
+        self._force_quit = False
+        self._tray_notified = False
+        self.tray_icon: QSystemTrayIcon | None = None
+        self.tray_toggle_action: QAction | None = None
+        self.tray_autostart_action: QAction | None = None
+
+        if repository is None:
+            try:
+                repository = StimulusRepository.from_dataset_dir(dataset_dir)
+            except Exception as exc:
+                self.dataset_load_error = (
+                    f"Не удалось загрузить аудиобазу ({dataset_dir}): {exc}. "
+                    "Режим проверки частот работает, но плеер «До / После» недоступен."
+                )
+        self.repository = repository
+
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+
+        self._step_labels: list[QLabel] = []
+        steps_row = QHBoxLayout()
+        self.open_sound_control_button = QPushButton("Управление звуком")
+        self.open_sound_control_button.clicked.connect(self.open_sound_control)
+        steps_row.addWidget(self.open_sound_control_button)
+        steps_row.addSpacing(8)
+        for title in ("1. Подготовка", "2. Проверка частот", "3. Результат и экспорт"):
+            lbl = QLabel(title)
+            steps_row.addWidget(lbl)
+            self._step_labels.append(lbl)
+        steps_row.addStretch(1)
+        self.open_wizard_button = QPushButton("4-этапная настройка звука")
+        self.open_wizard_button.clicked.connect(self.open_tuning_wizard)
+        steps_row.addWidget(self.open_wizard_button)
+        layout.addLayout(steps_row)
+
+        self.error_banner = QLabel()
+        self.error_banner.setWordWrap(True)
+        self.error_banner.setStyleSheet(
+            "background-color: #7f1d1d; color: #fecaca; padding: 8px; border-radius: 6px;"
+        )
+        self.error_banner.setText(self.dataset_load_error or "")
+        self.error_banner.setVisible(bool(self.dataset_load_error))
+        layout.addWidget(self.error_banner)
+
+        self.stack = QStackedWidget()
+        layout.addWidget(self.stack, 1)
+
+        self.calibration_view = CalibrationView(self.repository, self.audio_backend)
+        self.test_view = TestView(self.audio_backend)
+        self.report_view = ReportView(
+            self.repository, self.audio_backend, results_dir=self.results_dir
+        )
+        self.wizard_view = TuningWizardView(
+            self.repository,
+            self.audio_backend,
+            live_stream=self.live_stream,
+            results_dir=self.results_dir,
+        )
+        self.sound_control_view = SoundControlView(
+            self.repository,
+            self.audio_backend,
+            live_stream=self.live_stream,
+            results_dir=self.results_dir,
+        )
+        self.active_enhancer_settings: SoundEnhancerSettings = self.sound_control_view.settings
+        if self.sound_control_view.loaded_from_disk:
+            self.wizard_view.load_settings(self.sound_control_view.settings)
+
+        self.calibration_view.set_repository(self.repository)
+        for view in (
+            self.calibration_view,
+            self.test_view,
+            self.report_view,
+            self.wizard_view,
+            self.sound_control_view,
+        ):
+            self.stack.addWidget(view)
+
+        self.calibration_view.start_test_requested.connect(self._on_start_test)
+        self.test_view.test_completed.connect(self._on_test_completed)
+        self.test_view.test_aborted.connect(self._on_test_aborted)
+        self.report_view.new_test_requested.connect(self._on_new_test)
+        self.wizard_view.settings_applied.connect(self._on_enhancer_settings_applied)
+        self.wizard_view.back_to_main_requested.connect(self._on_wizard_closed)
+        self.sound_control_view.open_wizard_requested.connect(self.open_tuning_wizard)
+        self.sound_control_view.open_report_requested.connect(self.open_report_view)
+        self.sound_control_view.settings_changed.connect(self._on_sound_control_changed)
+
+        if start_view == "sound_control":
+            self.open_sound_control()
+        else:
+            self._set_active_step(0)
+        self.setWindowIcon(_make_tray_icon(self.active_enhancer_settings.enabled))
+        if self._enable_tray:
+            self._setup_tray()
+
+    def _setup_tray(self) -> None:
+        menu = QMenu(self)
+        open_action = QAction("Открыть окно", self)
+        open_action.triggered.connect(self.restore_from_tray)
+        menu.addAction(open_action)
+
+        toggle_action = QAction("Обработка звука (Вкл/Выкл)", self)
+        toggle_action.setCheckable(True)
+        toggle_action.triggered.connect(
+            lambda checked: self.sound_control_view.power_button.setChecked(checked)
+        )
+        menu.addAction(toggle_action)
+
+        autostart_action = QAction("Запускать с Windows (в трее)", self)
+        autostart_action.setCheckable(True)
+        autostart_action.setChecked(is_autostart_enabled())
+        autostart_action.triggered.connect(self._on_autostart_toggled)
+        menu.addAction(autostart_action)
+        menu.addSeparator()
+
+        quit_action = QAction("Выход", self)
+        quit_action.triggered.connect(self.quit_application)
+        menu.addAction(quit_action)
+
+        tray = QSystemTrayIcon(self)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        self.tray_icon = tray
+        self.tray_toggle_action = toggle_action
+        self.tray_autostart_action = autostart_action
+        self._sync_tray_state()
+        tray.show()
+
+    def _on_autostart_toggled(self, checked: bool) -> None:
+        ok, _err = set_autostart_enabled(checked)
+        if not ok and self.tray_autostart_action is not None:
+            self.tray_autostart_action.blockSignals(True)
+            self.tray_autostart_action.setChecked(is_autostart_enabled())
+            self.tray_autostart_action.blockSignals(False)
+
+    def _sync_tray_state(self) -> None:
+        enabled = bool(self.active_enhancer_settings.enabled)
+        icon = _make_tray_icon(enabled)
+        self.setWindowIcon(icon)
+        if self.tray_icon is not None:
+            self.tray_icon.setIcon(icon)
+            state_txt = "Вкл" if enabled else "Выкл"
+            self.tray_icon.setToolTip(f"SpeechClarity — обработка: {state_txt}")
+        if self.tray_toggle_action is not None:
+            self.tray_toggle_action.blockSignals(True)
+            self.tray_toggle_action.setChecked(enabled)
+            self.tray_toggle_action.blockSignals(False)
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.restore_from_tray()
+
+    def restore_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_application(self) -> None:
+        self._force_quit = True
+        self.close()
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            app.quit()
+
+    def _update_nav_styles(
+        self, *, active_step: int | None = None, on_control: bool = False
+    ) -> None:
+        for idx, lbl in enumerate(self._step_labels):
+            if idx == active_step:
+                lbl.setStyleSheet("font-weight: bold; color: #60a5fa;")
+            else:
+                lbl.setStyleSheet("color: #9ca3af;")
+        self.open_sound_control_button.setStyleSheet(
+            "font-weight: bold; color: #34d399;" if on_control else ""
+        )
+
+    def _set_active_step(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        self._update_nav_styles(active_step=index)
+
+    def open_sound_control(self) -> None:
+        self.test_view.abort_session()
+        self.report_view.stop_preview()
+        self.wizard_view.stop_all()
+        self.stack.setCurrentWidget(self.sound_control_view)
+        self._update_nav_styles(on_control=True)
+
+    def open_report_view(self) -> None:
+        self.wizard_view.stop_all()
+        self.sound_control_view.stop_preview()
+        self._set_active_step(2)
+
+    def open_tuning_wizard(self) -> None:
+        current = self.stack.currentIndex()
+        if current in (0, 2, 4):
+            self._return_step_index = current
+        if self._has_unapplied_profile and self.last_profile is not None:
+            self.wizard_view.set_profile(self.last_profile)
+            self._has_unapplied_profile = False
+        self.test_view.abort_session()
+        self.report_view.stop_preview()
+        self.sound_control_view.stop_preview()
+        self.stack.setCurrentWidget(self.wizard_view)
+        self._update_nav_styles()
+
+    def _on_start_test(self, settings: SessionSettings) -> None:
+        if isinstance(self.audio_backend, SoundDeviceBackend):
+            self.audio_backend.device = self.calibration_view.selected_device_index()
+        self._set_active_step(1)
+        self.test_view.start_tone_session(settings)
+
+    def _on_test_completed(self, profile: HearingProfile) -> None:
+        self.last_profile = profile
+        self._has_unapplied_profile = True
+        self.report_view.set_profile(profile)
+        self._set_active_step(2)
+
+    def _on_test_aborted(self) -> None:
+        self._set_active_step(0)
+
+    def _on_new_test(self) -> None:
+        self._set_active_step(0)
+
+    def _on_sound_control_changed(self, settings: SoundEnhancerSettings) -> None:
+        self.active_enhancer_settings = settings
+        self._sync_tray_state()
+
+    def _on_enhancer_settings_applied(self, settings: SoundEnhancerSettings) -> None:
+        self.active_enhancer_settings = settings
+        self.sound_control_view.apply_tested_settings(
+            settings, save=False, notify_stream=False
+        )
+        self.sound_control_view.ensure_live_stream_synced()
+        self._sync_tray_state()
+
+    def _on_wizard_closed(self) -> None:
+        if self._return_step_index == 4:
+            self.open_sound_control()
+        else:
+            self._set_active_step(self._return_step_index)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        if self._enable_tray and not self._force_quit and self.tray_icon is not None:
+            self.hide()
+            event.ignore()
+            if not self._tray_notified and self.tray_icon.isVisible():
+                self._tray_notified = True
+                self.tray_icon.showMessage(
+                    "SpeechClarity работает в фоне",
+                    "Обработка звука продолжается. Нажмите на иконку в трее, "
+                    "чтобы открыть окно или выйти.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    3000,
+                )
+            return
+        self.test_view.abort_session()
+        self.wizard_view.stop_all()
+        self.sound_control_view.stop_all()
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+        super().closeEvent(event)
+
+
+def create_application(argv: list[str] | None = None) -> QApplication:
+    """Return an existing QApplication or create a new one."""
+    app = QApplication.instance()
+    if isinstance(app, QApplication):
+        return app
+    return QApplication(argv if argv is not None else sys.argv)
+
+
+def run_smoke_cycle(
+    *,
+    dataset_dir: Path = DATASET_DIR,
+    results_dir: Path = RESULTS_DIR,
+) -> list[Path]:
+    """Run an offline GUI smoke cycle and export results to results_dir."""
+    from speechclarity.audio.fake_backend import FakeAudioBackend
+
+    create_application([])
+    backend = FakeAudioBackend()
+    window = MainWindow(
+        audio_backend=backend,
+        dataset_dir=dataset_dir,
+        results_dir=results_dir,
+    )
+    if window.dataset_load_error is not None or window.repository is None:
+        raise RuntimeError(window.dataset_load_error or "Dataset failed to load")
+
+    window.calibration_view.test_left_button.click()
+    window.calibration_view.test_right_button.click()
+    window.calibration_view.start_button.click()
+
+    while window.stack.currentWidget() is window.test_view:
+        session = window.test_view.tone_session
+        if session is None or session.current_prompt is None:
+            raise RuntimeError("Tone sweep session ended unexpectedly during smoke cycle")
+        prompt = session.current_prompt
+        target = -42.0 if prompt.band_hz == 500 else -20.0 if prompt.band_hz >= 4000 else -32.0
+        if prompt.level_dbfs >= target:
+            window.test_view.heard_button.click()
+        else:
+            window.test_view.not_heard_button.click()
+
+    window.report_view.play_preview(blocking=False)
+    window.report_view.after_radio.setChecked(True)
+    exported = window.report_view.export_all()
+    window.close()
+    return exported
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Launch the SpeechClarity desktop GUI (or --smoke self-check)."""
+    args = sys.argv[1:] if argv is None else argv
+    if "--smoke" in args:
+        exported = run_smoke_cycle()
+        print(f"Smoke OK: exported {len(exported)} files to {RESULTS_DIR}")
+        return 0
+
+    from speechclarity.audio.live_stream import SoundDeviceLiveStream
+
+    loaded_settings, _loaded, _warn = load_active_enhancer_settings(
+        RESULTS_DIR / ACTIVE_ENHANCER_FILENAME
+    )
+    start_minimized = "--minimized" in args
+    app = create_application(argv)
+    app.setQuitOnLastWindowClosed(False)
+    window = MainWindow(
+        live_stream=SoundDeviceLiveStream(settings=loaded_settings),
+        start_view="sound_control",
+        enable_tray=True,
+    )
+    window.sound_control_view.ensure_live_stream_synced()
+    window._sync_tray_state()
+    if not start_minimized:
+        window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

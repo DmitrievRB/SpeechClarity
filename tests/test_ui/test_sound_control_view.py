@@ -1,0 +1,361 @@
+"""Offscreen PySide6 tests for SoundControlView, EqCurveWidget, and MainWindow v2."""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np
+import pytest
+
+from speechclarity.audio.fake_backend import FakeAudioBackend
+from speechclarity.audio.live_stream import FakeLiveStream
+from speechclarity.config import DATASET_DIR, DEFAULT_BANDS_HZ
+from speechclarity.core.stimuli import StimulusRepository
+from speechclarity.domain.models import (
+    BandResult,
+    HearingProfile,
+    ProfileExportSettings,
+    ProfileMetrics,
+    SoundEnhancerSettings,
+)
+from speechclarity.ui.enhancer_summary import (
+    format_enhancer_summary,
+    load_active_enhancer_settings,
+)
+from speechclarity.ui.eq_curve_widget import EqCurveWidget
+from speechclarity.ui.main import MainWindow, create_application
+from speechclarity.ui.sound_control_view import SoundControlView
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return create_application([])
+
+
+@pytest.fixture(scope="module")
+def repo() -> StimulusRepository:
+    return StimulusRepository.from_dataset_dir(DATASET_DIR)
+
+
+def _sample_settings(**overrides) -> SoundEnhancerSettings:
+    left = {500: -1.0, 1000: 0.0, 2000: 2.0, 3000: 4.0, 4000: 6.0, 6000: 7.5}
+    right = {500: 0.0, 1000: 0.5, 2000: 1.0, 3000: 2.0, 4000: 3.0, 6000: 4.5}
+    data = {
+        "enabled": True,
+        "eq_left_db": left,
+        "eq_right_db": right,
+        "clarity": 6.5,
+        "dynamic_boost": 4.0,
+        "volume_db": 2.5,
+        "headphones_model": "Sony WH-1000XM5",
+        "timestamp": datetime(2026, 12, 24, 15, 0, tzinfo=UTC),
+        "measured_eq_db": {"left": dict(left), "right": dict(right)},
+        "measured_clarity": 6.5,
+        "measured_dynamic_boost": 4.0,
+        "measured_volume_db": 2.5,
+    }
+    data.update(overrides)
+    return SoundEnhancerSettings(**data)
+
+
+def _sample_profile() -> HearingProfile:
+    left_gains = {500: -0.5, 1000: 0.0, 2000: 2.5, 3000: 4.0, 4000: 6.0, 6000: 7.5}
+    right_gains = {500: 0.5, 1000: 0.5, 2000: 1.5, 3000: 2.5, 4000: 3.5, 6000: 4.5}
+    bands = [
+        BandResult(
+            band_hz=freq,
+            ear="left",
+            voice_gender="combined",
+            threshold_db=10.0 + left_gains[freq],
+            recommended_gain_db=left_gains[freq],
+        )
+        for freq in DEFAULT_BANDS_HZ
+    ] + [
+        BandResult(
+            band_hz=freq,
+            ear="right",
+            voice_gender="combined",
+            threshold_db=10.0 + right_gains[freq],
+            recommended_gain_db=right_gains[freq],
+        )
+        for freq in DEFAULT_BANDS_HZ
+    ]
+    return HearingProfile(
+        timestamp=datetime(2026, 12, 24, 16, 0, tzinfo=UTC),
+        headphones_model="Sennheiser HD 600",
+        settings=ProfileExportSettings(telephone_filter_300_3400hz=False, ear_mode="separate"),
+        metrics=ProfileMetrics(confidence_score=1.0),
+        bands=bands,
+    )
+
+
+def test_eq_curve_widget_modes_non_destructive_switch_and_reset(qapp) -> None:
+    widget = EqCurveWidget()
+    events: list[tuple[dict[int, float], dict[int, float]]] = []
+    widget.eq_changed.connect(lambda left, right: events.append((left, right)))
+
+    assert len(widget.sliders) == 6
+    assert widget.plot_widget.getPlotItem().ctrl.logXCheck.isChecked()
+    assert len(widget.plot_widget.listDataItems()) == 2
+
+    # Linked mode moves both ears together.
+    widget.sliders[4000].setValue(8)  # +4.0 dB
+    left, right = widget.gains()
+    assert left[4000] == pytest.approx(4.0)
+    assert right[4000] == pytest.approx(4.0)
+
+    # Left-only mode updates only left ear.
+    widget.left_radio.setChecked(True)
+    widget.sliders[4000].setValue(14)  # +7.0 dB
+    left, right = widget.gains()
+    assert left[4000] == pytest.approx(7.0)
+    assert right[4000] == pytest.approx(4.0)
+
+    # Switching back to L+R must NOT destroy asymmetric ear gains.
+    widget.linked_radio.setChecked(True)
+    left, right = widget.gains()
+    assert left[4000] == pytest.approx(7.0)
+    assert right[4000] == pytest.approx(4.0)
+
+    # Right-only reset clears only right ear.
+    widget.right_radio.setChecked(True)
+    widget.reset_button.click()
+    left, right = widget.gains()
+    assert left[4000] == pytest.approx(7.0)
+    assert right[4000] == pytest.approx(0.0)
+    assert len(events) >= 3
+
+    # Curve Y data matches L/R gains.
+    _, left_y = widget.left_curve.getData()
+    _, right_y = widget.right_curve.getData()
+    assert list(left_y)[4] == pytest.approx(7.0)
+    assert list(right_y)[4] == pytest.approx(0.0)
+
+
+def test_sound_control_power_toggle_hot_updates_and_autosave(
+    qapp, repo: StimulusRepository, tmp_path: Path
+) -> None:
+    backend = FakeAudioBackend()
+    live_stream = FakeLiveStream()
+    view = SoundControlView(repo, backend, live_stream=live_stream, results_dir=tmp_path)
+
+    assert not view.settings.enabled
+    assert not view.power_button.isChecked()
+
+    # Toggle ON starts stream and saves active_enhancer.json.
+    live_stream.active_input_name = "CABLE Output"
+    live_stream.active_output_name = "Динамики (WALKER WBT-83)"
+    view.power_button.click()
+    assert view.settings.enabled is True
+    assert live_stream.is_running is True
+    assert live_stream.start_calls == 1
+    assert "активен" in view.stream_status_label.text().lower()
+    assert "→" in view.stream_status_label.text()
+    assert "Динамики (WALKER WBT-83)" in view.stream_status_label.text()
+
+    # Moving sliders + EQ hot-updates stream without restarting it.
+    view.clarity_slider.setValue(12)  # 6.0
+    view.dynamic_slider.setValue(9)  # 4.5
+    view.volume_slider.setValue(-6)  # -3.0 dB
+    view.eq_widget.left_radio.setChecked(True)
+    view.eq_widget.sliders[6000].setValue(10)  # +5.0 dB
+    view.headphones_combo.setCurrentText("AirPods Pro")
+
+    assert live_stream.start_calls == 1
+    assert live_stream.stop_calls == 0
+    assert view.settings.clarity == pytest.approx(6.0)
+    assert view.settings.dynamic_boost == pytest.approx(4.5)
+    assert view.settings.volume_db == pytest.approx(-3.0)
+    assert view.settings.eq_left_db[6000] == pytest.approx(5.0)
+    assert view.settings.headphones_model == "AirPods Pro"
+
+    saved_path = tmp_path / "active_enhancer.json"
+    assert saved_path.exists()
+    reloaded = SoundEnhancerSettings.load_json(saved_path)
+    assert reloaded.clarity == pytest.approx(6.0)
+    assert reloaded.dynamic_boost == pytest.approx(4.5)
+    assert reloaded.volume_db == pytest.approx(-3.0)
+    assert reloaded.eq_left_db[6000] == pytest.approx(5.0)
+    assert reloaded.headphones_model == "AirPods Pro"
+
+    # Toggle OFF stops stream and persists enabled=False.
+    view.power_button.click()
+    assert view.settings.enabled is False
+    assert live_stream.is_running is False
+    assert live_stream.stop_calls == 1
+    assert SoundEnhancerSettings.load_json(saved_path).enabled is False
+
+
+def test_sound_control_vbcable_missing_fallback_and_corrupt_json(
+    qapp, repo: StimulusRepository, tmp_path: Path
+) -> None:
+    enhancer_path = tmp_path / "active_enhancer.json"
+    enhancer_path.write_text("{broken json", encoding="utf-8")
+
+    loaded, from_disk, warning = load_active_enhancer_settings(enhancer_path)
+    assert from_disk is False
+    assert warning is not None
+    assert loaded.enabled is False
+
+    backend = FakeAudioBackend()
+    live_stream = FakeLiveStream(simulate_vbcable_missing=True)
+    view = SoundControlView(repo, backend, live_stream=live_stream, results_dir=tmp_path)
+    assert view.load_warning is not None
+    assert "безопасные настройки" in view.stream_status_label.text().lower()
+
+    view.power_button.click()
+    assert live_stream.is_running is False
+    assert live_stream.using_fallback is True
+    assert "безопасный режим" in view.stream_status_label.text().lower()
+    assert "vb-cable" in view.stream_status_label.text().lower()
+
+    # Before/After preview works even when VB-Cable is unavailable.
+    assert view.preview_combo.count() >= 4
+    view.before_radio.setChecked(True)
+    assert view.play_preview(blocking=False) is True
+    before_audio = backend.played[-1].audio
+
+    view.eq_widget.sliders[4000].setValue(12)  # +6.0 dB
+    view.after_radio.setChecked(True)
+    assert view.play_preview(blocking=False) is True
+    after_audio = backend.played[-1].audio
+    assert not np.allclose(before_audio, after_audio)
+    assert float(np.max(np.abs(after_audio))) <= 1.0
+
+
+def test_profile_summary_flat_asymmetric_and_measured_diff() -> None:
+    flat_text = format_enhancer_summary(SoundEnhancerSettings())
+    assert "ровный" in flat_text.lower()
+    assert "тест ещё не проводился" in flat_text.lower()
+
+    measured = _sample_settings()
+    exact_text = format_enhancer_summary(measured)
+    assert "подъём высоких частот" in exact_text.lower()
+    assert "асимметрия" in exact_text.lower()
+    assert "точно совпадают" in exact_text.lower()
+
+    tweaked = measured.model_copy(
+        update={
+            "clarity": 4.0,
+            "volume_db": -1.0,
+            "eq_left_db": {**measured.eq_left_db, 4000: 9.0},
+        }
+    )
+    diff_text = format_enhancer_summary(tweaked)
+    assert "ручные правки" in diff_text.lower()
+    assert "EQ" in diff_text
+    assert "Чёткость (6.5 → 4.0)" in diff_text
+    assert "Громкость (+2.5 → -1.0 дБ)" in diff_text
+
+
+def test_sound_control_autoload_valid_json_and_wizard_transfer(
+    qapp, repo: StimulusRepository, tmp_path: Path
+) -> None:
+    initial = _sample_settings()
+    initial.save_json(tmp_path / "active_enhancer.json")
+
+    backend = FakeAudioBackend()
+    live_stream = FakeLiveStream()
+    window = MainWindow(
+        repository=repo,
+        audio_backend=backend,
+        live_stream=live_stream,
+        results_dir=tmp_path,
+        start_view="sound_control",
+    )
+
+    assert window.stack.currentWidget() is window.sound_control_view
+    assert window.sound_control_view.loaded_from_disk is True
+    assert window.sound_control_view.settings.clarity == pytest.approx(6.5)
+    assert window.sound_control_view.eq_widget.gains()[0][6000] == pytest.approx(7.5)
+    assert window.sound_control_view.applied_banner.isHidden()
+
+    # Open 4-step wizard from SoundControlView, set new profile and apply.
+    window.sound_control_view.wizard_button.click()
+    assert window.stack.currentWidget() is window.wizard_view
+    window.wizard_view.set_profile(_sample_profile())
+    window.wizard_view.clarity_step.set_value(8.0, emit=True)
+    window.wizard_view.dynamic_step.set_value(5.5, emit=True)
+    window.wizard_view.volume_step.set_value(1.5, emit=True)
+    window.wizard_view.go_to_step(3)
+    window.wizard_view.apply_button.click()
+
+    # Live stream updated exactly once (no duplicate emit from SoundControlView sync).
+    assert len(live_stream.settings_history) == 1
+
+    # Return to SoundControlView and inspect visual transfer highlight + values.
+    window.wizard_view.home_button.click()
+    assert window.stack.currentWidget() is window.sound_control_view
+    sc = window.sound_control_view
+    assert not sc.applied_banner.isHidden()
+    assert "Применены результаты теста" in sc.applied_banner.text()
+    assert "Sennheiser HD 600" in sc.applied_banner.text()
+    assert sc.clarity_slider.value() == 16  # 8.0
+    assert sc.dynamic_slider.value() == 11  # 5.5
+    assert sc.volume_slider.value() == 3  # +1.5 dB
+    assert sc.eq_widget.gains()[0][4000] == pytest.approx(6.0)
+    assert sc.eq_widget.gains()[1][4000] == pytest.approx(3.5)
+    assert "точно совпадают" in sc.summary_label.text().lower()
+
+    # Manual edit clears the transfer highlight border and reports manual diff.
+    sc.clarity_slider.setValue(10)  # 5.0
+    assert sc.applied_banner.isHidden()
+    assert "ручные правки" in sc.summary_label.text().lower()
+
+    # Legacy report button remains reachable.
+    sc.report_button.click()
+    assert window.stack.currentWidget() is window.report_view
+    window.open_sound_control_button.click()
+    assert window.stack.currentWidget() is window.sound_control_view
+    window.close()
+
+
+def test_system_tray_hides_window_keeps_live_stream_and_quits_cleanly(
+    qapp, repo: StimulusRepository, tmp_path: Path
+) -> None:
+    backend = FakeAudioBackend()
+    live_stream = FakeLiveStream()
+    window = MainWindow(
+        repository=repo,
+        audio_backend=backend,
+        live_stream=live_stream,
+        results_dir=tmp_path,
+        start_view="sound_control",
+        enable_tray=True,
+    )
+    assert window.tray_icon is not None
+    assert window.tray_toggle_action is not None
+
+    window.show()
+    window.sound_control_view.power_button.click()
+    assert live_stream.is_running is True
+    assert window.tray_toggle_action.isChecked() is True
+
+    # Closing window with tray enabled hides it and keeps live audio running.
+    window.close()
+    assert window.isVisible() is False
+    assert live_stream.is_running is True
+    assert live_stream.stop_calls == 0
+
+    window.restore_from_tray()
+    assert window.isVisible() is True
+
+    # Applying wizard settings syncs tray & live stream cleanly.
+    window.sound_control_view.power_button.click()
+    assert live_stream.is_running is False
+    assert window.tray_toggle_action.isChecked() is False
+    window.sound_control_view.wizard_button.click()
+    window.wizard_view.go_to_step(3)
+    window.wizard_view.apply_button.click()
+    assert live_stream.is_running is True
+    assert window.tray_toggle_action.isChecked() is True
+
+    # Explicit Quit stops live audio and marks _force_quit.
+    window.quit_application()
+    assert window._force_quit is True
+    assert live_stream.is_running is False
+    assert live_stream.stop_calls == 2

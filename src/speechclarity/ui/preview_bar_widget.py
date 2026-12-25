@@ -1,0 +1,107 @@
+"""Compact Before/After preview player bar for SoundControlView."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import numpy as np
+from PySide6 import QtWidgets as qw
+
+from speechclarity.audio.backend import AudioBackend
+from speechclarity.config import SAMPLE_RATE_HZ
+from speechclarity.core.stimuli import StimulusRepository
+from speechclarity.domain.models import SoundEnhancerSettings
+from speechclarity.ui.audio_helpers import list_preview_stimuli, render_enhancer_preview
+
+
+class PreviewBarWidget(qw.QGroupBox):
+    """Balanced male/female phrase selector with Before/After audition buttons."""
+
+    def __init__(
+        self,
+        repository: StimulusRepository | None,
+        audio_backend: AudioBackend,
+        settings_provider: Callable[[], SoundEnhancerSettings],
+        parent: qw.QWidget | None = None,
+    ) -> None:
+        super().__init__("Прослушивание «До / После»", parent)
+        self.repository = repository
+        self.audio_backend = audio_backend
+        self._settings_provider = settings_provider
+        self._preview_active = False
+        self.last_rendered_audio: np.ndarray | None = None
+
+        layout = qw.QVBoxLayout(self)
+        self.preview_combo = qw.QComboBox()
+        layout.addWidget(self.preview_combo)
+
+        radios = qw.QHBoxLayout()
+        self.before_radio = qw.QRadioButton("До")
+        self.after_radio = qw.QRadioButton("После")
+        self.after_radio.setChecked(True)
+        self.before_radio.toggled.connect(self._on_mode_toggled)
+        radios.addWidget(self.before_radio)
+        radios.addWidget(self.after_radio)
+        radios.addStretch(1)
+        layout.addLayout(radios)
+
+        btns = qw.QHBoxLayout()
+        self.play_button = qw.QPushButton("Воспроизвести")
+        self.stop_button = qw.QPushButton("Стоп")
+        self.play_button.clicked.connect(lambda: self.play(blocking=False))
+        self.stop_button.clicked.connect(self.stop)
+        btns.addWidget(self.play_button, 1)
+        btns.addWidget(self.stop_button)
+        layout.addLayout(btns)
+
+        self.status_label = qw.QLabel("Выберите фразу для сравнения.")
+        self.status_label.setStyleSheet("color: #a1a1aa; font-size: 11px;")
+        layout.addWidget(self.status_label)
+
+        self.set_repository(repository)
+
+    def set_repository(self, repository: StimulusRepository | None) -> None:
+        self.repository = repository
+        self.preview_combo.clear()
+        for stim in list_preview_stimuli(repository):
+            tag = "Жен." if stim.voice_gender == "female" else "Муж."
+            self.preview_combo.addItem(f"[{tag}] {stim.text}", stim.id)
+
+    def play(self, *, blocking: bool = False) -> bool:
+        if self.repository is None:
+            self.status_label.setText("Аудиобаза недоступна.")
+            return False
+        stim_id = self.preview_combo.currentData()
+        if not isinstance(stim_id, str) or not stim_id:
+            self.status_label.setText("Нет доступных контрольных фраз.")
+            return False
+        self.audio_backend.stop()
+        mono = self.repository.load_audio(stim_id)
+        sr = self.repository.sample_rate_hz or SAMPLE_RATE_HZ
+        corrected = self.after_radio.isChecked()
+        rendered = render_enhancer_preview(
+            mono,
+            self._settings_provider(),
+            corrected=corrected,
+            match_rms=False,
+            sample_rate_hz=sr,
+        )
+        self.last_rendered_audio = rendered
+        self.audio_backend.play(rendered, sample_rate_hz=sr, blocking=blocking)
+        self._preview_active = not blocking
+        mode = "После (с профилем)" if corrected else "До (без коррекции)"
+        self.status_label.setText(f"Воспроизведение: {mode}")
+        return True
+
+    def stop(self) -> None:
+        self._preview_active = False
+        self.audio_backend.stop()
+        self.status_label.setText("Воспроизведение остановлено.")
+
+    def refresh_if_active(self) -> None:
+        if self._preview_active and self.after_radio.isChecked():
+            self.play(blocking=False)
+
+    def _on_mode_toggled(self) -> None:
+        if self._preview_active:
+            self.play(blocking=False)

@@ -1,0 +1,107 @@
+[
+  {
+    "schema_version": "1.0",
+    "timestamp": "2026-12-24T10:00:00Z",
+    "headphones_model": "Walker WBT-83",
+    "settings": {
+      "telephone_filter_300_3400hz": false,
+      "ear_mode": "binaural"
+    },
+    "metrics": {
+      "din_srt_db_snr": -6.0,
+      "confidence_score": 0.96,
+      "false_alarm_rate": 0.0
+    },
+    "bands": [
+      {"band_hz": 500, "ear": "left", "voice_gender": "combined", "threshold_db": 0.5, "recommended_gain_db": 0.0},
+      {"band_hz": 1000, "ear": "left", "voice_gender": "combined", "threshold_db": 1.0, "recommended_gain_db": 0.0},
+      {"band_hz": 4000, "ear": "left", "voice_gender": "combined", "threshold_db": 1.5, "recommended_gain_db": 0.0},
+      {"band_hz": 500, "ear": "right", "voice_gender": "combined", "threshold_db": 0.5, "recommended_gain_db": 0.0},
+      {"band_hz": 1000, "ear": "right", "voice_gender": "combined", "threshold_db": 1.0, "recommended_gain_db": 0.0},
+      {"band_hz": 4000, "ear": "right", "voice_gender": "combined", "threshold_db": 1.5, "recommended_gain_db": 0.0}
+    ]
+  },
+  {
+    "schema_version": "1.0",
+    "timestamp": "2026-12-24T10:05:00Z",
+    "headphones_model": "Walker WBT-83",
+    "settings": {
+      "telephone_filter_300_3400hz": true,
+      "ear_mode": "separate"
+    },
+    "metrics": {
+      "din_srt_db_snr": -4.5,
+      "confidence_score": 0.92,
+      "false_alarm_rate": 0.05
+    },
+    "bands": [
+      {"band_hz": 500, "ear": "left", "voice_gender": "combined", "threshold_db": 1.0, "recommended_gain_db": 0.0},
+      {"band_hz": 4000, "ear": "left", "voice_gender": "combined", "threshold_db": 18.0, "recommended_gain_db": 6.2},
+      {"band_hz": 500, "ear": "right", "voice_gender": "combined", "threshold_db": 0.5, "recommended_gain_db": 0.0},
+      {"band_hz": 4000, "ear": "right", "voice_gender": "combined", "threshold_db": 1.5, "recommended_gain_db": 0.0}
+    ]
+  },
+  {
+    "schema_version": "1.0",
+    "timestamp": "2026-12-24T10:15:00Z",
+    "headphones_model": "Sennheiser HD 560S",
+    "settings": {
+      "telephone_filter_300_3400hz": false,
+      "ear_mode": "separate"
+    },
+    "metrics": {
+      "din_srt_db_snr": -3.1,
+      "confidence_score": 0.95,
+      "false_alarm_rate": 0.02
+    },
+    "bands": [
+      {"band_hz": 500, "ear": "left", "voice_gender": "male", "threshold_db": 2.0, "recommended_gain_db": 0.0},
+      {"band_hz": 500, "ear": "left", "voice_gender": "female", "threshold_db": 2.5, "recommended_gain_db": 0.0},
+      {"band_hz": 2000, "ear": "left", "voice_gender": "male", "threshold_db": 10.0, "recommended_gain_db": 3.0},
+      {"band_hz": 2000, "ear": "left", "voice_gender": "female", "threshold_db": 15.0, "recommended_gain_db": 5.0},
+      {"band_hz": 4000, "ear": "left", "voice_gender": "male", "threshold_db": 17.5, "recommended_gain_db": 6.0},
+      {"band_hz": 4000, "ear": "left", "voice_gender": "female", "threshold_db": 22.5, "recommended_gain_db": 8.0},
+      {"band_hz": 500, "ear": "right", "voice_gender": "male", "threshold_db": 1.5, "recommended_gain_db": 0.0},
+      {"band_hz": 500, "ear": "right", "voice_gender": "female", "threshold_db": 1.5, "recommended_gain_db": 0.0},
+      {"band_hz": 2000, "ear": "right", "voice_gender": "male", "threshold_db": 3.0, "recommended_gain_db": 0.2},
+      {"band_hz": 2000, "ear": "right", "voice_gender": "female", "threshold_db": 4.0, "recommended_gain_db": 0.6},
+      {"band_hz": 4000, "ear": "right", "voice_gender": "male", "threshold_db": 12.5, "recommended_gain_db": 4.0},
+      {"band_hz": 4000, "ear": "right", "voice_gender": "female", "threshold_db": 17.5, "recommended_gain_db": 6.0}
+    ]
+  },
+  {
+    "schema_version": "1.0",
+    "timestamp": "2026-12-25T10:30:00Z",
+    "headphones_model": "Sony WH-1000XM5 / USB-C, (2026)",
+    "settings": {
+      "telephone_filter_300_3400hz": true,
+      "ear_mode": "binaural"
+    },
+    "metrics": {
+      "din_srt_db_snr": -8.7,
+      "confidence_score": 0.79,
+      "false_alarm_rate": 0.18
+    },
+    "bands": [
+      {"band_hz": 500, "ear": "left", "voice_gender": "combined", "threshold_db": -2.0, "recommended_gain_db": 0.0},
+      {"band_hz": 3000, "ear": "left", "voice_gender": "combined", "threshold_db": 32.5, "recommended_gain_db": 12.0},
+      {"band_hz": 500, "ear": "right", "voice_gender": "combined", "threshold_db": -2.0, "recommended_gain_db": 0.0},
+      {"band_hz": 3000, "ear": "right", "voice_gender": "combined", "threshold_db": 32.5, "recommended_gain_db": 12.0}
+    ]
+  },
+  {
+    "schema_version": "1.0",
+    "timestamp": "2026-12-26T10:45:00Z",
+    "headphones_model": "   ///   ",
+    "settings": {
+      "telephone_filter_300_3400hz": false,
+      "ear_mode": "separate"
+    },
+    "metrics": {
+      "din_srt_db_snr": null,
+      "confidence_score": 0.0,
+      "false_alarm_rate": null
+    },
+    "bands": []
+  }
+]

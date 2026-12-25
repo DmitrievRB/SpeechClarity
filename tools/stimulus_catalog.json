@@ -1,0 +1,50 @@
+{
+  "digits": [
+    {"slug": "0", "text": "ноль"},
+    {"slug": "1", "text": "один"},
+    {"slug": "2", "text": "два"},
+    {"slug": "3", "text": "три"},
+    {"slug": "4", "text": "четыре"},
+    {"slug": "5", "text": "пять"},
+    {"slug": "6", "text": "шесть"},
+    {"slug": "7", "text": "семь"},
+    {"slug": "8", "text": "восемь"},
+    {"slug": "9", "text": "девять"}
+  ],
+  "bands": {
+    "500": [
+      {"pair_group": "nasals_500", "test_type": "minimal_pair", "items": [["ma", "ма"], ["na", "на"]]},
+      {"pair_group": "bilabials_ba_500", "test_type": "logatome", "items": [["ba", "ба"], ["pa", "па"]]},
+      {"pair_group": "bilabials_bo_500", "test_type": "minimal_pair", "items": [["bo", "бо"], ["po", "по"]]}
+    ],
+    "1000": [
+      {"pair_group": "alveolars_1k", "test_type": "minimal_pair", "items": [["da", "да"], ["ta", "та"]]},
+      {"pair_group": "velars_1k", "test_type": "logatome", "items": [["ga", "га"], ["ka", "ка"]]},
+      {"pair_group": "disyllabic_1k", "test_type": "logatome", "items": [["bada", "бада"], ["pata", "пата"]]}
+    ],
+    "2000": [
+      {"pair_group": "plosives_pak_2k", "test_type": "minimal_pair", "items": [["pak", "пак"], ["tak", "так"], ["kak", "как"]]},
+      {"pair_group": "plosives_pot_2k", "test_type": "minimal_pair", "items": [["pot", "пот"], ["tot", "тот"], ["kot", "кот"]]},
+      {"pair_group": "plosives_pi_2k", "test_type": "logatome", "items": [["pi", "пи"], ["ti", "ти"], ["ki", "ки"]]}
+    ],
+    "3000": [
+      {"pair_group": "fricatives_3k", "test_type": "minimal_pair", "items": [["zha", "жа"], ["sha", "ша"]]},
+      {"pair_group": "affricates_3k", "test_type": "logatome", "items": [["cha", "ча"], ["shcha", "ща"]]},
+      {"pair_group": "disyllabic_3k", "test_type": "logatome", "items": [["azha", "ажа"], ["asha", "аша"]]}
+    ],
+    "4000": [
+      {"pair_group": "sibilants_4k", "test_type": "logatome", "items": [["sa", "са"], ["sha", "ша"], ["fa", "фа"]]},
+      {"pair_group": "logatomes_sapa_4k", "test_type": "logatome", "items": [["sapa", "сапа"], ["shapa", "шапа"], ["fapa", "фапа"], ["tapa", "тапа"]]},
+      {"pair_group": "logatomes_asa_4k", "test_type": "logatome", "items": [["asa", "аса"], ["asha", "аша"], ["afa", "афа"], ["ata", "ата"]]}
+    ],
+    "6000": [
+      {"pair_group": "high_sibilants_6k", "test_type": "logatome", "items": [["tsa", "ца"], ["sa", "са"], ["shcha", "ща"]]},
+      {"pair_group": "high_front_6k", "test_type": "minimal_pair", "items": [["si", "си"], ["shchi", "щи"], ["fi", "фи"]]},
+      {"pair_group": "high_logatomes_6k", "test_type": "logatome", "items": [["asa", "аса"], ["atsa", "аца"], ["ashcha", "аща"]]}
+    ]
+  },
+  "previews": [
+    {"slug": "preview_01", "text": "Саша сидит на скамейке под сосной и слушает тихий шум ветра."},
+    {"slug": "preview_02", "text": "Пять больших котов сидят у стола и пьют горячий чай из чашек."}
+  ]
+}

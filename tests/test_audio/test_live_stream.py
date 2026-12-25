@@ -1,0 +1,319 @@
+"""Unit tests for LiveAudioStream, VB-Cable detection, and fallback safety."""
+
+from __future__ import annotations
+
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from speechclarity.audio import (
+    FakeLiveStream,
+    LiveAudioStream,
+    SoundDeviceLiveStream,
+    StreamDeviceInfo,
+    find_vbcable_input_device,
+)
+from speechclarity.audio import live_stream as live_module
+from speechclarity.config import SAMPLE_RATE_HZ
+from speechclarity.domain.models import SoundEnhancerSettings
+from speechclarity.dsp import compute_rms
+
+
+class _FakeSDStream:
+    def __init__(self, **kwargs: object) -> None:
+        self.kwargs = kwargs
+        self.callback = kwargs["callback"]
+        self.started = False
+        self.stopped = False
+        self.closed = False
+
+    def start(self) -> None:
+        self.started = True
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _sine_stereo(freq_hz: float, frames: int, amp: float = 0.15) -> np.ndarray:
+    t = np.arange(frames, dtype=np.float64) / SAMPLE_RATE_HZ
+    wave = (amp * np.sin(2.0 * math.pi * freq_hz * t)).astype(np.float32)
+    return np.column_stack((wave, wave))
+
+
+def test_find_vbcable_input_device_prioritizes_cable_output_and_ignores_output_only() -> None:
+    devices = [
+        StreamDeviceInfo(0, "Microphone (USB)", 2, 0, 48000.0),
+        StreamDeviceInfo(1, "CABLE Input (VB-Audio Virtual Cable)", 0, 2, 48000.0),
+        StreamDeviceInfo(2, "VB-Audio Secondary", 2, 0, 48000.0),
+        StreamDeviceInfo(3, "CABLE Output (VB-Audio Virtual Cable)", 2, 0, 48000.0),
+    ]
+    found = find_vbcable_input_device(devices)
+    assert found is not None
+    assert found.index == 3
+
+    only_vb = [d for d in devices if d.index != 3]
+    found_vb = find_vbcable_input_device(only_vb)
+    assert found_vb is not None
+    assert found_vb.index == 2
+
+    no_cable = [devices[0], devices[1]]
+    assert find_vbcable_input_device(no_cable) is None
+
+
+def test_sounddevice_live_stream_runs_and_hot_updates_without_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[_FakeSDStream] = []
+    fake_devices = [
+        {
+            "name": "CABLE Input (VB-Audio Virtual Cable)",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+        },
+        {
+            "name": "CABLE Output (VB-Audio Virtual Cable)",
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+            "default_samplerate": 48000.0,
+        },
+        {
+            "name": "Walker WBT-83",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+        },
+    ]
+
+    def _make_stream(**kwargs: object) -> _FakeSDStream:
+        obj = _FakeSDStream(**kwargs)
+        created.append(obj)
+        return obj
+
+    monkeypatch.setattr(
+        live_module,
+        "sd",
+        SimpleNamespace(query_devices=lambda: fake_devices, Stream=_make_stream),
+    )
+
+    stream = SoundDeviceLiveStream(
+        SoundEnhancerSettings(enabled=True, volume_db=0.0),
+        sample_rate_hz=SAMPLE_RATE_HZ,
+        blocksize=2048,
+    )
+    assert isinstance(stream, LiveAudioStream)
+    assert stream.start() is True
+    assert stream.is_running is True
+    assert stream.using_fallback is False
+    assert len(created) == 1
+    assert created[0].kwargs["device"] == (1, 2)  # Avoids routing output back to CABLE Input
+
+    indata = _sine_stereo(1000.0, 2048, amp=0.15)
+    out_before = np.zeros_like(indata)
+    created[0].callback(indata, out_before, 2048, None, None)
+
+    stream.update_settings(SoundEnhancerSettings(enabled=True, volume_db=6.0))
+    assert len(created) == 1  # No restart!
+    assert created[0].stopped is False
+
+    out_after = np.zeros_like(indata)
+    created[0].callback(indata, out_after, 2048, None, None)
+    assert compute_rms(out_after) > compute_rms(out_before) * 1.8
+    assert float(np.max(np.abs(out_after))) <= 1.0
+
+    stream.stop()
+    assert stream.is_running is False
+    assert created[0].stopped is True
+    assert created[0].closed is True
+
+
+def test_sounddevice_live_stream_falls_back_safely_when_vbcable_missing_or_open_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream_called = False
+
+    def _fail_if_called(**kwargs: object) -> None:
+        nonlocal stream_called
+        stream_called = True
+        raise RuntimeError("Should not open physical microphone")
+
+    monkeypatch.setattr(
+        live_module,
+        "sd",
+        SimpleNamespace(
+            query_devices=lambda: [
+                {
+                    "name": "Microphone (WALKER WBT-83)",
+                    "max_input_channels": 2,
+                    "max_output_channels": 0,
+                    "default_samplerate": 48000.0,
+                },
+                {
+                    "name": "Speakers (WALKER WBT-83)",
+                    "max_input_channels": 0,
+                    "max_output_channels": 2,
+                    "default_samplerate": 48000.0,
+                },
+            ],
+            Stream=_fail_if_called,
+        ),
+    )
+
+    stream = SoundDeviceLiveStream()
+    assert stream.start() is False
+    assert stream.is_running is False
+    assert stream.using_fallback is True
+    assert stream.last_error is not None and "VB-Cable" in stream.last_error
+    assert stream_called is False
+
+    def _raise_on_open(**kwargs: object) -> None:
+        raise RuntimeError("PortAudio busy")
+
+    monkeypatch.setattr(
+        live_module,
+        "sd",
+        SimpleNamespace(
+            query_devices=lambda: [
+                {
+                    "name": "CABLE Output (VB-Audio Virtual Cable)",
+                    "max_input_channels": 1,
+                    "max_output_channels": 0,
+                    "default_samplerate": 48000.0,
+                },
+            ],
+            Stream=_raise_on_open,
+        ),
+    )
+    failing_stream = SoundDeviceLiveStream()
+    assert failing_stream.start() is False
+    assert failing_stream.using_fallback is True
+    assert failing_stream.last_error is not None and "PortAudio busy" in failing_stream.last_error
+
+
+def test_fake_live_stream_hot_update_and_simulated_fallback() -> None:
+    fake = FakeLiveStream(SoundEnhancerSettings(enabled=True, volume_db=0.0))
+    assert isinstance(fake, LiveAudioStream)
+    assert fake.start() is True
+    assert fake.start_calls == 1
+
+    indata = _sine_stereo(2000.0, 1024, amp=0.1)
+    before = fake.process_chunk(indata)
+    fake.update_settings(SoundEnhancerSettings(enabled=True, volume_db=6.0))
+    after = fake.process_chunk(indata)
+    assert fake.start_calls == 1
+    assert len(fake.settings_history) == 1
+    assert compute_rms(after) > compute_rms(before) * 1.8
+    fake.stop()
+    assert fake.stop_calls == 1
+
+    missing = FakeLiveStream(simulate_vbcable_missing=True)
+    assert missing.start() is False
+    assert missing.using_fallback is True
+    assert missing.list_input_devices() == []
+
+
+def test_pick_safe_output_avoids_windows_mappers_vbcable_and_fxsound_same_hostapi(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[_FakeSDStream] = []
+    fake_devices = [
+        {
+            "name": "Переназначение звуковых устр. - Input",
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+        {
+            "name": "Микрофон (WALKER WBT-83)",
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+        {
+            "name": "CABLE Output (VB-Audio Virtual ",
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+        {
+            "name": "Переназначение звуковых устр. - Output",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+        {
+            "name": "CABLE Input (VB-Audio Virtual C",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+        {
+            "name": "CABLE In 16ch (VB-Audio Virtual",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+        {
+            "name": "Динамики (WALKER WBT-83)",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+        {
+            "name": "FxSound Speakers (FxSound Audio",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+        {
+            "name": "Первичный звуковой драйвер",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+            "hostapi": 1,
+        },
+        {
+            "name": "Sound Mapper - Output",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+            "hostapi": 1,
+        },
+        {
+            "name": "Динамики (WALKER WBT-83)",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+            "hostapi": 1,
+        },
+    ]
+
+    def _make_stream(**kwargs: object) -> _FakeSDStream:
+        obj = _FakeSDStream(**kwargs)
+        created.append(obj)
+        return obj
+
+    monkeypatch.setattr(
+        live_module,
+        "sd",
+        SimpleNamespace(query_devices=lambda: fake_devices, Stream=_make_stream),
+    )
+
+    stream = SoundDeviceLiveStream(SoundEnhancerSettings(enabled=True))
+    assert stream.start() is True
+    assert len(created) == 1
+    assert created[0].kwargs["device"] == (2, 6)
+    assert stream.active_output_name == "Динамики (WALKER WBT-83)"

@@ -1,0 +1,45 @@
+# План разработки SpeechClarity
+
+Нативное десктопное приложение Windows (`PySide6` + `pyqtgraph`, сборка в `.exe` через `PyInstaller`).
+Каждый этап выполняется в отдельном чате с автоматическим переходом после прохождения Verification Gate.
+
+## Дорожная карта
+
+- [x] **Этап 0. Каркас проекта и контракты**
+  - Состав: `.gitignore`, `pyproject.toml`, `PLAN.md`, `GEMINI.md`, `src/speechclarity/config.py`, `src/speechclarity/domain/models.py`, заглушки пакетов, `tests/test_domain_models.py`.
+  - Verification Gate: `.venv` создан, `pytest -v` и `ruff check src tests` — 0 ошибок.
+
+- [x] **Этап 1. Словарь и офлайн-генератор аудиобазы**
+  - Состав: `tools/generate_dataset.py` (`TTSProvider` + `EdgeTTSProvider` + `SileroTTSProvider`), `tools/stimulus_catalog.json`, конвертация в WAV PCM 16-bit 48 кГц моно, обрезка тишины, нормализация `-16.0 LUFS` (±0.5 дБ), `dataset/manifest.json`, `dataset/preview/`, `tests/test_dataset.py`.
+  - Делегирование `lm-studio-worker`: структурирование/расширение русского словаря минимальных пар и псевдослов, выжимка длинных логов пакетной генерации.
+  - Verification Gate: база WAV сгенерирована, `tests/test_dataset.py` (формат, частота, моно, LUFS, валидность манифеста) и `ruff check` — зелёные.
+
+- [x] **Этап 2. DSP-движок и аудио-бэкенд**
+  - Состав: `src/speechclarity/dsp/` (`filters.py`, `noise.py`, `mixer.py`), `src/speechclarity/audio/` (`backend.py`, `sounddevice_backend.py`, `FakeAudioBackend`), `tests/test_dsp/`.
+  - Verification Gate: проверка АЧХ фильтров через FFT, `max(abs(output)) <= 1.0` при +18 дБ на EQ, отсутствие щелчков, 0.0 в неактивном канале, `ruff check`.
+
+- [x] **Этап 3. Логика тестирования и симулятор**
+  - Состав: `src/speechclarity/core/` (`staircase.py`, `din_session.py`, `ax_session.py`, `analyzer.py`), симулятор «виртуального слушателя», `tools/cli_smoke.py`, `tests/test_core/`.
+  - Делегирование `lm-studio-worker`: черновики `@pytest.mark.parametrize` для `staircase`/`analyzer`, профили «виртуального слушателя».
+  - Verification Gate: виртуальный слушатель с заданным провалом (например, 4 кГц) сходится к целевому порогу и укладывается в бюджет шагов, `ruff check`.
+
+- [x] **Этап 4. Экспортёры и контракт коррекции**
+  - Состав: `src/speechclarity/export/` (`json_exporter.py`, `csv_exporter.py`, `eq_apo_exporter.py`, таблица FXSound), `tests/test_export/`.
+  - Делегирование `lm-studio-worker`: тестовые JSON-фикстуры разных профилей слуха, черновики table-driven тестов.
+  - Verification Gate: валидация всех форматов вывода и граничных случаев, `ruff check`.
+
+- [x] **Этап 5. Графический интерфейс (`PySide6` + `pyqtgraph`)**
+  - Состав: `src/speechclarity/ui/` (`calibration_view.py`, `test_view.py`, `report_view.py`, `main.py`), `README.md`, UI smoke tests.
+  - Делегирование `lm-studio-worker`: русские тексты подсказок, чек-листа и черновик `README.md`.
+  - Verification Gate: приложение стартует без ошибок, smoke-тесты создания экранов, полный `pytest` и `ruff check`.
+
+- [x] **Этап 6. Сборка `.exe` и финальная проверка**
+  - Состав: `SpeechClarity.spec`, `tools/build_exe.ps1`, включение `dataset/` в дистрибутив.
+  - Verification Gate: `dist/SpeechClarity/SpeechClarity.exe` запускается офлайн, видит локальную базу WAV, проходит цикл и сохраняет результаты в `results/`.
+
+
+## SpeechClarity v2 — Управление звуком (в стиле FXSound) и 4-этапное тестирование
+
+- [x] **Этап 7:** Потоковый DSP-движок (раздельный L/R EQ + Чёткость + Динамическое усиление + Громкость), выравнивание громкости в плеере «До / После» и живой аудиопоток Windows через VB-Cable (`domain/models.py`, `dsp/enhancer.py`, `audio/live_stream.py`, `ui/audio_helpers.py`, тесты).
+- [x] **Этап 8:** 4-этапный мастер тестирования (1. Эквалайзер → 2. Чёткость → 3. Динамическое усиление → 4. Громкость + сравнение «До / После» на нескольких мужских и женских фразах + кнопка «Применить настройки»).
+- [x] **Этап 9:** Главный экран «Управление звуком» в стиле FXSound (большая кнопка Вкл/Выкл, выбор наушников, 3 ползунка Чёткость/Динамическое усиление/Громкость, наглядный графический эквалайзер с вертикальными ползунками и кривой, текстовая расшифровка профиля, наглядный перенос настроек после теста, автосохранение профиля, пересборка `SpeechClarity.exe` с `-RunSmoke`).
