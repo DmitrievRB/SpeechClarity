@@ -6,7 +6,12 @@ import numpy as np
 import pytest
 
 from speechclarity.audio.fake_backend import FakeAudioBackend
-from speechclarity.core.tone_session import ToneSweepConfig, ToneSweepSession, generate_pulsed_tone
+from speechclarity.core.tone_session import (
+    ISO226_OFFSET_DB,
+    ToneSweepConfig,
+    ToneSweepSession,
+    generate_pulsed_tone,
+)
 
 
 def test_generate_pulsed_tone_channel_isolation_and_no_clipping() -> None:
@@ -93,3 +98,30 @@ def test_tone_sweep_all_not_heard_finishes_at_max_dbfs() -> None:
     assert session.is_finished is True
     assert session.thresholds_dbfs[("binaural", 1000)] == pytest.approx(-2.0)
     assert session.thresholds_dbfs[("binaural", 4000)] == pytest.approx(-2.0)
+
+
+def test_tone_sweep_iso226_normal_hearing_yields_flat_profile() -> None:
+    session = ToneSweepSession(ear_mode="separate")
+    base_dbfs = -40.0
+    for ear in ("left", "right"):
+        for band_hz, offset_db in ISO226_OFFSET_DB.items():
+            session.thresholds_dbfs[(ear, band_hz)] = base_dbfs + offset_db
+
+    profile = session.build_profile("Walker WBT-83")
+    assert len(profile.bands) == 12
+    assert all(band.recommended_gain_db == 0.0 for band in profile.bands)
+
+
+def test_tone_sweep_shared_reference_preserves_lr_asymmetry() -> None:
+    session = ToneSweepSession(ear_mode="separate")
+    base_dbfs = -40.0
+    for band_hz, offset_db in ISO226_OFFSET_DB.items():
+        session.thresholds_dbfs[("left", band_hz)] = base_dbfs + offset_db
+        session.thresholds_dbfs[("right", band_hz)] = base_dbfs + offset_db + 10.0
+
+    profile = session.build_profile("Walker WBT-83")
+    left = {b.band_hz: b.recommended_gain_db for b in profile.bands if b.ear == "left"}
+    right = {b.band_hz: b.recommended_gain_db for b in profile.bands if b.ear == "right"}
+    for band_hz in ISO226_OFFSET_DB:
+        assert right[band_hz] > left[band_hz]
+        assert right[band_hz] - left[band_hz] >= 2.0

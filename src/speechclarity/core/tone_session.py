@@ -23,6 +23,17 @@ from speechclarity.dsp.mixer import pan_mono_to_stereo
 
 TonePhase = Literal["ascending", "refining"]
 
+# Approximate ISO 226 / ISO 389-8 RETSPL threshold offsets (dB relative to 1000 Hz)
+# so normal hearing yields ~0 dB across bands instead of cutting 2-4 kHz.
+ISO226_OFFSET_DB: dict[int, float] = {
+    500: 4.0,
+    1000: 0.0,
+    2000: -1.5,
+    3000: -4.0,
+    4000: -3.5,
+    6000: 3.0,
+}
+
 
 @dataclass(frozen=True, slots=True)
 class ToneSweepConfig:
@@ -256,25 +267,33 @@ class ToneSweepSession:
         return max(0.0, min(1.0, (self._cursor + intra) / len(self._schedule)))
 
     def build_profile(self, headphones_model: str = "Walker WBT-83") -> HearingProfile:
-        """Assemble validated HearingProfile with boosts for dips and cuts for dominant bands."""
+        """Assemble HearingProfile using ISO 226 offsets and a shared L/R median reference."""
+        adjusted_dbfs: dict[tuple[EarChannel, int], float] = {
+            (ear, band_hz): self.thresholds_dbfs[(ear, band_hz)]
+            - ISO226_OFFSET_DB.get(band_hz, 0.0)
+            for ear in self.ears
+            for band_hz in self.config.bands_hz
+            if (ear, band_hz) in self.thresholds_dbfs
+        }
+        all_adjusted = list(adjusted_dbfs.values())
+        ref_dbfs = float(np.median(all_adjusted)) if all_adjusted else 0.0
+
         bands: list[BandResult] = []
         for ear in self.ears:
             ear_items = [
-                (band_hz, self.thresholds_dbfs[(ear, band_hz)])
+                (band_hz, adjusted_dbfs[(ear, band_hz)])
                 for band_hz in self.config.bands_hz
-                if (ear, band_hz) in self.thresholds_dbfs
+                if (ear, band_hz) in adjusted_dbfs
             ]
             if not ear_items:
                 continue
-            values = [thr for _hz, thr in ear_items]
-            ref_dbfs = float(np.median(values))
-            best_dbfs = min(values)
+            best_dbfs = min(adj for _hz, adj in ear_items)
             target_ears: list[Literal["left", "right"]] = (
                 ["left", "right"] if ear == "binaural" else [ear]
             )
-            for band_hz, thr in sorted(ear_items, key=lambda item: item[0]):
-                rel_thr = round(max(0.0, thr - best_dbfs), 1)
-                delta = thr - ref_dbfs
+            for band_hz, adj in sorted(ear_items, key=lambda item: item[0]):
+                rel_thr = round(max(0.0, adj - best_dbfs), 1)
+                delta = adj - ref_dbfs
                 if delta > 2.0:
                     gain = round(min(10.0, (delta - 2.0) * 0.5), 1)
                 elif delta < -2.0:

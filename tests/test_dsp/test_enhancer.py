@@ -165,3 +165,47 @@ def test_hot_update_settings_and_edge_cases() -> None:
     assert processor.process(np.zeros((0,), dtype=np.float32)).shape == (0,)
     with pytest.raises(ValueError):
         processor.process(np.zeros((16, 3), dtype=np.float32))
+
+
+def test_two_band_wdrc_keeps_high_consonant_boosted_during_loud_vowel() -> None:
+    from scipy import signal as sp_signal
+
+    dur = 0.4
+    loud_vowel = _sine(500.0, dur, amp=0.5)
+    quiet_consonant = _sine(4000.0, dur, amp=0.025)
+    mixed = loud_vowel + quiet_consonant
+    skip = SAMPLE_RATE_HZ // 10
+
+    settings = SoundEnhancerSettings(enabled=True, dynamic_boost=8.0)
+    processed = apply_enhancer(mixed, settings, sample_rate_hz=SAMPLE_RATE_HZ)
+
+    hp = sp_signal.butter(4, 2500.0, btype="highpass", fs=SAMPLE_RATE_HZ, output="sos")
+    in_hf = sp_signal.sosfilt(hp, mixed)
+    out_hf = sp_signal.sosfilt(hp, processed)
+    hf_gain_db = _db(compute_rms(out_hf[skip:]) / compute_rms(in_hf[skip:]))
+    assert hf_gain_db > 4.0
+
+
+def test_wdrc_noise_floor_does_not_boost_near_silence() -> None:
+    near_silence = _sine(1000.0, 0.3, amp=10.0 ** (-70.0 / 20.0))
+    settings = SoundEnhancerSettings(enabled=True, dynamic_boost=10.0)
+    processed = apply_enhancer(near_silence, settings, sample_rate_hz=SAMPLE_RATE_HZ)
+    skip = SAMPLE_RATE_HZ // 10
+    gain_db = _db(compute_rms(processed[skip:]) / compute_rms(near_silence[skip:]))
+    assert gain_db < 1.5
+
+
+def test_auto_headroom_prevents_combined_eq_clarity_overload() -> None:
+    settings = SoundEnhancerSettings(
+        enabled=True,
+        eq_left_db={b: 12.0 for b in (500, 1000, 2000, 3000, 4000, 6000)},
+        eq_right_db={b: 12.0 for b in (500, 1000, 2000, 3000, 4000, 6000)},
+        clarity=10.0,
+    )
+    processor = EnhancerProcessor(settings=settings, sample_rate_hz=SAMPLE_RATE_HZ)
+    assert processor.headroom_gain_db < -3.0
+
+    tone = np.column_stack((_sine(4000.0, 0.2, amp=0.25), _sine(4000.0, 0.2, amp=0.25)))
+    out = processor.process(tone)
+    assert np.all(np.isfinite(out))
+    assert float(np.max(np.abs(out))) <= 1.0

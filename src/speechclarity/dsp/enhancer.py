@@ -12,19 +12,18 @@ from scipy import signal
 from speechclarity.config import DEFAULT_BANDS_HZ, SAMPLE_RATE_HZ
 from speechclarity.domain.models import SoundEnhancerSettings
 from speechclarity.dsp.filters import soft_limit
+from speechclarity.dsp.wdrc import TwoBandWDRC
 
 _IDENTITY_SOS = np.array([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=np.float64)
 _EQ_Q = 1.414
 _CLARITY_PEAK_HZ = 4000.0
 _CLARITY_PEAK_Q = 0.75
-_CLARITY_PEAK_MAX_DB = 6.0
+_CLARITY_PEAK_MAX_DB = 4.0
 _CLARITY_SHELF_HZ = 3200.0
 _CLARITY_SHELF_Q = 0.707
-_CLARITY_SHELF_MAX_DB = 4.0
-_COMP_KNEE_DB = 6.0
-_COMP_ATTACK_MS = 5.0
-_COMP_RELEASE_MS = 80.0
-_ENV_FLOOR = 1e-12
+_CLARITY_SHELF_MAX_DB = 2.8
+_HEADROOM_SAFE_PEAK_DB = 12.0
+_HEADROOM_MAX_CUT_DB = 12.0
 
 
 def _peaking_sos(center_hz: float, gain_db: float, q: float, sample_rate_hz: int) -> np.ndarray:
@@ -100,6 +99,27 @@ def _build_channel_sos(
     return np.vstack(rows)
 
 
+def _compute_headroom_gain(
+    sos_left: np.ndarray,
+    sos_right: np.ndarray,
+    eq_bands: tuple[int, ...],
+    sample_rate_hz: int,
+) -> float:
+    """Attenuate before WDRC/limiter only when combined EQ + Clarity exceeds +12 dB."""
+    if not eq_bands:
+        return 1.0
+    _, resp_l = signal.sosfreqz(sos_left, worN=list(eq_bands), fs=sample_rate_hz)
+    _, resp_r = signal.sosfreqz(sos_right, worN=list(eq_bands), fs=sample_rate_hz)
+    peak_mag = float(max(np.max(np.abs(resp_l)), np.max(np.abs(resp_r))))
+    if peak_mag <= 1e-12:
+        return 1.0
+    max_boost_db = 20.0 * math.log10(peak_mag)
+    if max_boost_db <= _HEADROOM_SAFE_PEAK_DB:
+        return 1.0
+    cut_db = min(_HEADROOM_MAX_CUT_DB, max_boost_db - _HEADROOM_SAFE_PEAK_DB)
+    return 10.0 ** (-cut_db / 20.0)
+
+
 def _validate_audio_shape(samples: np.ndarray) -> tuple[np.ndarray, bool]:
     arr = np.asarray(samples, dtype=np.float64)
     if arr.ndim == 1:
@@ -112,10 +132,9 @@ def _validate_audio_shape(samples: np.ndarray) -> tuple[np.ndarray, bool]:
 class EnhancerProcessor:
     """Thread-safe stateful FXSound-style processor for arbitrary chunk sizes.
 
-    Chain: L/R peaking EQ -> Clarity presence/high-shelf -> Soft-knee dynamic
-    boost compressor (linked stereo envelope) -> Output volume (dB) -> soft_limit.
-    For 1D mono input, L/R EQ gains are averaged; for stereo (N, 2), each ear
-    uses its own independent EQ filter bank.
+    Chain: L/R peaking EQ -> Clarity presence/high-shelf (capped for hearing safety)
+    -> Auto-headroom (> +12 dB) -> 2-band WDRC (<1.5 kHz / >1.5 kHz with noise-floor
+    gate) -> Output volume (dB) -> soft_limit.
     """
 
     def __init__(
@@ -128,18 +147,18 @@ class EnhancerProcessor:
         self.sample_rate_hz = int(sample_rate_hz)
         nyquist = self.sample_rate_hz / 2.0
         self._eq_bands = tuple(b for b in DEFAULT_BANDS_HZ if 0.0 < b < nyquist)
-        self._attack_coeff = math.exp(-1.0 / (0.001 * _COMP_ATTACK_MS * self.sample_rate_hz))
-        self._release_coeff = math.exp(-1.0 / (0.001 * _COMP_RELEASE_MS * self.sample_rate_hz))
+        self._wdrc = TwoBandWDRC(self.sample_rate_hz)
         self._lock = threading.Lock()
 
         initial = settings if settings is not None else SoundEnhancerSettings()
         self._settings = initial.model_copy(deep=True)
-        self._sos_left, self._sos_right, self._sos_mono = self._compile_filters(self._settings)
+        self._sos_left, self._sos_right, self._sos_mono, self._headroom_gain = (
+            self._compile_filters(self._settings)
+        )
         n_sections = self._sos_left.shape[0]
         self._zi_left = np.zeros((n_sections, 2), dtype=np.float64)
         self._zi_right = np.zeros((n_sections, 2), dtype=np.float64)
         self._zi_mono = np.zeros((n_sections, 2), dtype=np.float64)
-        self._env_state = 0.0
         self._was_enabled = bool(self._settings.enabled)
 
     @property
@@ -147,82 +166,49 @@ class EnhancerProcessor:
         with self._lock:
             return self._settings.model_copy(deep=True)
 
+    @property
+    def headroom_gain_db(self) -> float:
+        """Current auto-headroom attenuation applied before WDRC (0.0 or negative dB)."""
+        with self._lock:
+            return round(20.0 * math.log10(max(self._headroom_gain, 1e-12)), 2)
+
     def _compile_filters(
         self, settings: SoundEnhancerSettings
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
         mono_gains = {
             b: 0.5 * (settings.eq_left_db.get(b, 0.0) + settings.eq_right_db.get(b, 0.0))
             for b in self._eq_bands
         }
-        return (
-            _build_channel_sos(
-                settings.eq_left_db, settings.clarity, self.sample_rate_hz, self._eq_bands
-            ),
-            _build_channel_sos(
-                settings.eq_right_db, settings.clarity, self.sample_rate_hz, self._eq_bands
-            ),
-            _build_channel_sos(mono_gains, settings.clarity, self.sample_rate_hz, self._eq_bands),
+        sos_l = _build_channel_sos(
+            settings.eq_left_db, settings.clarity, self.sample_rate_hz, self._eq_bands
         )
+        sos_r = _build_channel_sos(
+            settings.eq_right_db, settings.clarity, self.sample_rate_hz, self._eq_bands
+        )
+        sos_m = _build_channel_sos(
+            mono_gains, settings.clarity, self.sample_rate_hz, self._eq_bands
+        )
+        headroom = _compute_headroom_gain(sos_l, sos_r, self._eq_bands, self.sample_rate_hz)
+        return sos_l, sos_r, sos_m, headroom
 
     def update_settings(self, settings: SoundEnhancerSettings) -> None:
         """Hot-update EQ, clarity, dynamic boost, volume, and bypass without resetting zi."""
         copied = settings.model_copy(deep=True)
-        sos_l, sos_r, sos_m = self._compile_filters(copied)
+        sos_l, sos_r, sos_m, headroom = self._compile_filters(copied)
         with self._lock:
             self._settings = copied
             self._sos_left = sos_l
             self._sos_right = sos_r
             self._sos_mono = sos_m
+            self._headroom_gain = headroom
 
     def reset(self) -> None:
-        """Zero all filter delay lines and compressor envelope state."""
+        """Zero all filter delay lines and WDRC states."""
         with self._lock:
             self._zi_left.fill(0.0)
             self._zi_right.fill(0.0)
             self._zi_mono.fill(0.0)
-            self._env_state = 0.0
-
-    def _apply_compressor(self, data: np.ndarray, dynamic_boost: float) -> np.ndarray:
-        if dynamic_boost <= 1e-6 or data.shape[0] == 0:
-            self._env_state = 0.0
-            return data
-
-        t = max(0.0, min(10.0, float(dynamic_boost))) / 10.0
-        threshold_db = -10.0 - 20.0 * t
-        ratio = 1.0 + 3.0 * t
-        slope = 1.0 - 1.0 / ratio
-        makeup_db = 10.0 * t
-        half_knee = 0.5 * _COMP_KNEE_DB
-
-        detector = np.max(np.abs(data), axis=1).tolist()
-        env = self._env_state
-        att_c = self._attack_coeff
-        rel_c = self._release_coeff
-        att_b = 1.0 - att_c
-        rel_b = 1.0 - rel_c
-
-        env_arr = np.empty(len(detector), dtype=np.float64)
-        for idx, peak in enumerate(detector):
-            if peak > env:
-                env = att_b * peak + att_c * env
-            else:
-                env = rel_b * peak + rel_c * env
-            env_arr[idx] = env
-        self._env_state = env
-
-        env_db = 20.0 * np.log10(np.maximum(env_arr, _ENV_FLOOR))
-        over_db = env_db - threshold_db
-        gain_reduction_db = np.where(
-            over_db < -half_knee,
-            0.0,
-            np.where(
-                over_db <= half_knee,
-                slope * np.square(over_db + half_knee) / (2.0 * _COMP_KNEE_DB),
-                slope * over_db,
-            ),
-        )
-        gain_linear = np.power(10.0, (makeup_db - gain_reduction_db) / 20.0)
-        return data * gain_linear[:, None]
+            self._wdrc.reset()
 
     def process(self, chunk: np.ndarray) -> np.ndarray:
         """Process a mono (N,) or stereo (N, 2) chunk into safe float32 output."""
@@ -237,7 +223,7 @@ class EnhancerProcessor:
                     self._zi_left.fill(0.0)
                     self._zi_right.fill(0.0)
                     self._zi_mono.fill(0.0)
-                    self._env_state = 0.0
+                    self._wdrc.reset()
                     self._was_enabled = False
                 clipped = np.clip(data, -1.0, 1.0).astype(np.float32, copy=False)
                 return clipped[:, 0] if is_mono else clipped
@@ -257,7 +243,9 @@ class EnhancerProcessor:
                 )
                 work = np.column_stack((left, right))
 
-            work = self._apply_compressor(work, self._settings.dynamic_boost)
+            if self._headroom_gain < 1.0:
+                work = work * self._headroom_gain
+            work = self._wdrc.process(work, self._settings.dynamic_boost, is_mono=is_mono)
             volume_gain = 10.0 ** (float(self._settings.volume_db) / 20.0)
             work = work * volume_gain
 

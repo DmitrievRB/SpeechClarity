@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 
 from speechclarity.config import FADE_MS, HEADROOM_DBFS, SAMPLE_RATE_HZ
@@ -13,9 +15,11 @@ from speechclarity.domain.models import (
     Stimulus,
 )
 from speechclarity.dsp.enhancer import apply_enhancer
-from speechclarity.dsp.filters import apply_fade, soft_limit
+from speechclarity.dsp.filters import apply_fade, bandpass_filter, soft_limit
 from speechclarity.dsp.mixer import build_ax_stimulus_pair, pan_mono_to_stereo, process_speech
 from speechclarity.dsp.noise import compute_rms, generate_pink_noise
+
+PreviewMatchMode = Literal["none", "midband", "peak_loud", "rms"]
 
 
 def build_practice_pair_audio(
@@ -166,6 +170,50 @@ def list_preview_stimuli(
     return repository.manifest.stimuli[:4]
 
 
+def list_clarity_stimuli(
+    repository: StimulusRepository | None,
+    *,
+    max_pairs: int = 8,
+) -> list[Stimulus]:
+    """Return balanced preview phrases supplemented with short sibilant minimal pairs."""
+    if repository is None:
+        return []
+    result = list_preview_stimuli(repository)
+    seen_ids = {s.id for s in result}
+    sibilants = [
+        s
+        for s in repository.manifest.stimuli
+        if s.id not in seen_ids
+        and s.test_type in ("minimal_pair", "logatome")
+        and (s.freq_band_hz or 0) >= 3000
+    ]
+    sibilants.sort(key=lambda s: (-(s.freq_band_hz or 0), s.voice_gender, s.id))
+    added = 0
+    for stim in sibilants:
+        result.append(stim)
+        seen_ids.add(stim.id)
+        added += 1
+        if added >= max_pairs:
+            break
+    return result
+
+
+def build_dynamic_preview_audio(
+    speech_mono: np.ndarray,
+    *,
+    sample_rate_hz: int = SAMPLE_RATE_HZ,
+    quiet_attenuation_db: float = -12.0,
+    gap_sec: float = 0.25,
+) -> np.ndarray:
+    """Concatenate a phrase with a quieter copy to make WDRC behavior clearly audible."""
+    mono = np.asarray(speech_mono, dtype=np.float64)
+    if mono.size == 0:
+        return mono.copy()
+    gap = np.zeros(max(0, int(round(gap_sec * sample_rate_hz))), dtype=np.float64)
+    quiet = mono * (10.0 ** (float(quiet_attenuation_db) / 20.0))
+    return np.concatenate((mono, gap, quiet))
+
+
 def _match_rms_to_reference(audio: np.ndarray, reference: np.ndarray) -> np.ndarray:
     """Scale audio so its RMS matches reference RMS while guaranteeing peak <= 1.0."""
     ref_rms = compute_rms(reference)
@@ -176,18 +224,69 @@ def _match_rms_to_reference(audio: np.ndarray, reference: np.ndarray) -> np.ndar
     return soft_limit(scaled, ceiling=1.0).astype(np.float32, copy=False)
 
 
+def _midband_rms(audio: np.ndarray, sample_rate_hz: int) -> float:
+    arr = np.asarray(audio, dtype=np.float64)
+    if arr.size == 0:
+        return 0.0
+    mono = np.mean(arr, axis=1) if arr.ndim == 2 else arr
+    mid = bandpass_filter(mono, lowcut_hz=300.0, highcut_hz=2000.0, sample_rate_hz=sample_rate_hz)
+    return compute_rms(mid)
+
+
+def _match_midband_rms(
+    audio: np.ndarray, reference: np.ndarray, sample_rate_hz: int
+) -> np.ndarray:
+    """Match vowel/midband (300-2000 Hz) RMS so HF clarity boost remains honestly audible."""
+    ref_rms = _midband_rms(reference, sample_rate_hz)
+    cur_rms = _midband_rms(audio, sample_rate_hz)
+    if ref_rms <= 1e-8 or cur_rms <= 1e-8:
+        return soft_limit(audio, ceiling=1.0).astype(np.float32, copy=False)
+    scaled = np.asarray(audio, dtype=np.float64) * (ref_rms / cur_rms)
+    return soft_limit(scaled, ceiling=1.0).astype(np.float32, copy=False)
+
+
+def _loud_percentile_rms(audio: np.ndarray, sample_rate_hz: int) -> float:
+    arr = np.asarray(audio, dtype=np.float64)
+    if arr.size == 0:
+        return 0.0
+    mono = np.mean(arr, axis=1) if arr.ndim == 2 else arr
+    win = max(1, int(round(0.05 * sample_rate_hz)))
+    n_frames = mono.size // win
+    if n_frames == 0:
+        return compute_rms(mono)
+    frames = mono[: n_frames * win].reshape(n_frames, win)
+    frame_rms = np.sqrt(np.mean(np.square(frames), axis=1))
+    peak_frame = float(np.max(frame_rms))
+    if peak_frame <= 1e-8:
+        return 0.0
+    active = frame_rms[frame_rms >= peak_frame * 0.05]
+    return float(np.percentile(active, 90)) if active.size > 0 else peak_frame
+
+
+def _match_peak_loud(
+    audio: np.ndarray, reference: np.ndarray, sample_rate_hz: int
+) -> np.ndarray:
+    """Match 90th-percentile active frame RMS so loud parts stay level while quiet parts rise."""
+    ref_level = _loud_percentile_rms(reference, sample_rate_hz)
+    cur_level = _loud_percentile_rms(audio, sample_rate_hz)
+    if ref_level <= 1e-8 or cur_level <= 1e-8:
+        return soft_limit(audio, ceiling=1.0).astype(np.float32, copy=False)
+    scaled = np.asarray(audio, dtype=np.float64) * (ref_level / cur_level)
+    return soft_limit(scaled, ceiling=1.0).astype(np.float32, copy=False)
+
+
 def render_enhancer_preview(
     speech_mono: np.ndarray,
     settings: SoundEnhancerSettings | None,
     *,
     corrected: bool = True,
     match_rms: bool = True,
+    match_mode: PreviewMatchMode | None = None,
     sample_rate_hz: int = SAMPLE_RATE_HZ,
 ) -> np.ndarray:
-    """Render 'before' or enhanced 'after' preview with optional honest RMS matching.
+    """Render 'before' or enhanced stereo (N, 2) 'after' preview with honest matching.
 
-    When corrected=True and settings is provided, settings are auditioned with
-    enabled=True so wizard previews work before global enable is toggled.
+    When match_mode is omitted, falls back to 'rms' when match_rms=True else 'none'.
     """
     before = process_speech(
         speech_mono,
@@ -202,7 +301,14 @@ def render_enhancer_preview(
 
     active = settings if settings.enabled else settings.model_copy(update={"enabled": True})
     enhanced = apply_enhancer(before, active, sample_rate_hz=sample_rate_hz)
-    if match_rms:
+    mode: PreviewMatchMode = (
+        match_mode if match_mode is not None else ("rms" if match_rms else "none")
+    )
+    if mode == "midband":
+        return _match_midband_rms(enhanced, before, sample_rate_hz)
+    if mode == "peak_loud":
+        return _match_peak_loud(enhanced, before, sample_rate_hz)
+    if mode == "rms":
         return _match_rms_to_reference(enhanced, before)
     return soft_limit(enhanced, ceiling=1.0).astype(np.float32, copy=False)
 

@@ -18,6 +18,8 @@ from speechclarity.domain.models import (
 )
 from speechclarity.dsp import compute_rms
 from speechclarity.ui.audio_helpers import (
+    build_dynamic_preview_audio,
+    list_clarity_stimuli,
     list_preview_stimuli,
     render_before_after_audio,
     render_enhancer_preview,
@@ -101,3 +103,73 @@ def test_list_preview_stimuli_balances_male_and_female_and_supplements() -> None
     assert preview_ids.issubset({s.id for s in items})
     for stim in items:
         assert repo.load_audio(stim.id).size > 0
+
+
+def test_render_enhancer_preview_midband_preserves_hf_clarity_boost() -> None:
+    from scipy import signal as sp_signal
+
+    repo = StimulusRepository.from_dataset_dir(DATASET_DIR)
+    preview = repo.manifest.by_type("preview")[0]
+    mono = repo.load_audio(preview.id)
+    settings = SoundEnhancerSettings(enabled=True, clarity=8.0)
+
+    before = render_enhancer_preview(mono, settings, corrected=False, sample_rate_hz=SAMPLE_RATE_HZ)
+    after = render_enhancer_preview(
+        mono, settings, corrected=True, match_mode="midband", sample_rate_hz=SAMPLE_RATE_HZ
+    )
+    mid_bp = sp_signal.butter(4, [300.0, 2000.0], btype="bandpass", fs=SAMPLE_RATE_HZ, output="sos")
+    hf_hp = sp_signal.butter(4, 2500.0, btype="highpass", fs=SAMPLE_RATE_HZ, output="sos")
+
+    before_mid = compute_rms(sp_signal.sosfilt(mid_bp, np.mean(before, axis=1)))
+    after_mid = compute_rms(sp_signal.sosfilt(mid_bp, np.mean(after, axis=1)))
+    before_hf = compute_rms(sp_signal.sosfilt(hf_hp, np.mean(before, axis=1)))
+    after_hf = compute_rms(sp_signal.sosfilt(hf_hp, np.mean(after, axis=1)))
+
+    assert after_mid == pytest.approx(before_mid, rel=0.05)
+    assert after_hf > before_hf * 1.4
+    assert float(np.max(np.abs(after))) <= 1.0
+
+
+def test_render_enhancer_preview_peak_loud_lifts_quiet_part_of_dynamic_preview() -> None:
+    repo = StimulusRepository.from_dataset_dir(DATASET_DIR)
+    preview = repo.manifest.by_type("preview")[0]
+    mono = repo.load_audio(preview.id)
+    dyn = build_dynamic_preview_audio(mono, sample_rate_hz=SAMPLE_RATE_HZ)
+    assert dyn.size > mono.size * 2
+
+    settings = SoundEnhancerSettings(enabled=True, dynamic_boost=8.0)
+    before = render_enhancer_preview(dyn, settings, corrected=False, sample_rate_hz=SAMPLE_RATE_HZ)
+    after = render_enhancer_preview(
+        dyn, settings, corrected=True, match_mode="peak_loud", sample_rate_hz=SAMPLE_RATE_HZ
+    )
+    quiet_start = dyn.size - mono.size
+    before_quiet_rms = compute_rms(before[quiet_start:])
+    after_quiet_rms = compute_rms(after[quiet_start:])
+    assert after_quiet_rms > before_quiet_rms * 1.5
+    assert float(np.max(np.abs(after))) <= 1.0
+
+
+def test_render_enhancer_preview_keeps_stereo_lr_eq_independent() -> None:
+    t = np.arange(SAMPLE_RATE_HZ // 4, dtype=np.float64) / SAMPLE_RATE_HZ
+    mono = 0.2 * np.sin(2.0 * np.pi * 4000.0 * t)
+    settings = SoundEnhancerSettings(
+        enabled=True, eq_left_db={4000: 8.0}, eq_right_db={4000: -8.0}
+    )
+    after = render_enhancer_preview(
+        mono, settings, corrected=True, match_mode="none", sample_rate_hz=SAMPLE_RATE_HZ
+    )
+    assert after.ndim == 2 and after.shape[1] == 2
+    skip = SAMPLE_RATE_HZ // 20
+    assert compute_rms(after[skip:, 0]) > compute_rms(after[skip:, 1]) * 4.0
+
+
+def test_list_clarity_stimuli_includes_sibilants_without_duplicates() -> None:
+    assert list_clarity_stimuli(None) == []
+    repo = StimulusRepository.from_dataset_dir(DATASET_DIR)
+    items = list_clarity_stimuli(repo)
+    assert len(items) > len(repo.manifest.by_type("preview"))
+    assert len({s.id for s in items}) == len(items)
+    assert any(
+        s.test_type in ("minimal_pair", "logatome") and (s.freq_band_hz or 0) >= 3000
+        for s in items
+    )
