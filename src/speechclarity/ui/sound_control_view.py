@@ -39,6 +39,7 @@ class SoundControlView(qw.QWidget):
         live_stream: LiveAudioStream | None = None,
         results_dir: Path = RESULTS_DIR,
         enhancer_path: Path | None = None,
+        initial_state: tuple[SoundEnhancerSettings, bool, str | None] | None = None,
         parent: qw.QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -51,8 +52,12 @@ class SoundControlView(qw.QWidget):
         )
         self._highlighted = False
 
-        loaded, from_disk, warn = load_active_enhancer_settings(self.enhancer_path)
-        self.settings: SoundEnhancerSettings = loaded
+        loaded, from_disk, warn = (
+            initial_state
+            if initial_state is not None
+            else load_active_enhancer_settings(self.enhancer_path)
+        )
+        self.settings: SoundEnhancerSettings = loaded.model_copy(deep=True)
         self.loaded_from_disk = from_disk
         self.load_warning = warn
 
@@ -213,7 +218,9 @@ class SoundControlView(qw.QWidget):
                 self.live_stream.start()
             elif not self.settings.enabled and self.live_stream.is_running:
                 self.live_stream.stop()
-        self._refresh_stream_status()
+        self._refresh_stream_status(
+            override=self.load_warning if not self.settings.enabled else None
+        )
 
     def stop_all(self) -> None:
         self.stop_preview()

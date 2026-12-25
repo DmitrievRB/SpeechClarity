@@ -419,3 +419,71 @@ def test_system_tray_hides_window_keeps_live_stream_and_quits_cleanly(
     assert window._force_quit is True
     assert live_stream.is_running is False
     assert live_stream.stop_calls == 2
+
+
+def test_single_active_enhancer_read_in_main_window_and_entry_point(
+    qapp, repo: StimulusRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    import speechclarity.audio.live_stream as live_stream_mod
+
+    main_mod = importlib.import_module("speechclarity.ui.main")
+
+    sample = _sample_settings()
+    enhancer_path = tmp_path / "active_enhancer.json"
+    sample.save_json(enhancer_path)
+
+    load_calls: list[Path] = []
+    real_loader = main_mod.load_active_enhancer_settings
+
+    def counting_loader(path: Path):
+        load_calls.append(Path(path))
+        return real_loader(path)
+
+    monkeypatch.setattr(main_mod, "load_active_enhancer_settings", counting_loader)
+    monkeypatch.setattr(
+        "speechclarity.ui.sound_control_view.load_active_enhancer_settings",
+        counting_loader,
+    )
+
+    # 1. Direct MainWindow instantiation reads active_enhancer.json exactly once.
+    window = MainWindow(
+        repository=repo,
+        audio_backend=FakeAudioBackend(),
+        live_stream=FakeLiveStream(),
+        results_dir=tmp_path,
+        start_view="sound_control",
+    )
+    assert len(load_calls) == 1
+    assert window.sound_control_view.loaded_from_disk is True
+    assert window.sound_control_view.load_warning is None
+    assert window.sound_control_view.settings.clarity == pytest.approx(6.5)
+    window.close()
+
+    # 2. main() entry point also reads active_enhancer.json once and preserves warning.
+    load_calls.clear()
+    enhancer_path.write_text("{broken json", encoding="utf-8")
+    monkeypatch.setattr(main_mod, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(main_mod, "DATASET_DIR", DATASET_DIR)
+    created_windows: list[MainWindow] = []
+    orig_main_window = main_mod.MainWindow
+
+    def capture_window(*args, **kwargs):
+        win = orig_main_window(*args, **kwargs)
+        created_windows.append(win)
+        return win
+
+    monkeypatch.setattr(main_mod, "MainWindow", capture_window)
+    monkeypatch.setattr(live_stream_mod, "SoundDeviceLiveStream", FakeLiveStream)
+    monkeypatch.setattr(qapp, "exec", lambda: 0)
+
+    rc = main_mod.main(["--minimized"])
+    assert rc == 0
+    assert len(load_calls) == 1
+    assert len(created_windows) == 1
+    win = created_windows[0]
+    assert win.sound_control_view.loaded_from_disk is False
+    assert win.sound_control_view.load_warning is not None
+    assert "безопасные настройки" in win.sound_control_view.stream_status_label.text().lower()
+    win.quit_application()

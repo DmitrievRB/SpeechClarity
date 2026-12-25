@@ -17,11 +17,13 @@ from speechclarity.config import DATASET_DIR
 from speechclarity.core.stimuli import StimulusRepository
 from speechclarity.core.tone_session import ToneSweepConfig
 from speechclarity.domain.models import (
+    ACTIVE_ENHANCER_FILENAME,
     BandResult,
     HearingProfile,
     ProfileExportSettings,
     ProfileMetrics,
     SessionSettings,
+    SoundEnhancerSettings,
 )
 from speechclarity.ui.calibration_view import CalibrationView
 from speechclarity.ui.main import MainWindow, create_application, run_smoke_cycle
@@ -213,3 +215,10 @@ def test_run_smoke_cycle_exports_all_formats(qapp, tmp_path: Path) -> None:
     assert any(n.startswith("hearing_profile_") and n.endswith(".csv") for n in names)
     assert any(n.startswith("equalizer_apo_") and n.endswith(".txt") for n in names)
     assert any(n.startswith("fxsound_") and n.endswith(".txt") for n in names)
+
+    enhancer_path = tmp_path / ACTIVE_ENHANCER_FILENAME
+    assert enhancer_path.exists()
+    enhancer = SoundEnhancerSettings.load_json(enhancer_path)
+    assert enhancer.enabled is True
+    assert enhancer.eq_left_db != enhancer.eq_right_db
+    assert enhancer.measured_eq_db is not None

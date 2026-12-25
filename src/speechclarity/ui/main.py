@@ -74,6 +74,7 @@ class MainWindow(QMainWindow):
         results_dir: Path = RESULTS_DIR,
         start_view: StartViewMode = "calibration",
         enable_tray: bool = False,
+        initial_enhancer_state: tuple[SoundEnhancerSettings, bool, str | None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -147,11 +148,17 @@ class MainWindow(QMainWindow):
             live_stream=self.live_stream,
             results_dir=self.results_dir,
         )
+        enhancer_state = (
+            initial_enhancer_state
+            if initial_enhancer_state is not None
+            else load_active_enhancer_settings(self.results_dir / ACTIVE_ENHANCER_FILENAME)
+        )
         self.sound_control_view = SoundControlView(
             self.repository,
             self.audio_backend,
             live_stream=self.live_stream,
             results_dir=self.results_dir,
+            initial_state=enhancer_state,
         )
         self.active_enhancer_settings: SoundEnhancerSettings = self.sound_control_view.settings
         if self.sound_control_view.loaded_from_disk:
@@ -391,7 +398,14 @@ def run_smoke_cycle(
         if session is None or session.current_prompt is None:
             raise RuntimeError("Tone sweep session ended unexpectedly during smoke cycle")
         prompt = session.current_prompt
-        target = -42.0 if prompt.band_hz == 500 else -20.0 if prompt.band_hz >= 4000 else -32.0
+        if prompt.ear == "left" and prompt.band_hz >= 4000:
+            target = -18.0
+        elif prompt.band_hz == 500:
+            target = -42.0
+        elif prompt.band_hz >= 4000:
+            target = -26.0
+        else:
+            target = -32.0
         if prompt.level_dbfs >= target:
             window.test_view.heard_button.click()
         else:
@@ -400,6 +414,55 @@ def run_smoke_cycle(
     window.report_view.play_preview(blocking=False)
     window.report_view.after_radio.setChecked(True)
     exported = window.report_view.export_all()
+
+    # Exercise SoundControlView -> 5-step TuningWizardView (including Step 2 skip + 4-AFC pass).
+    window.open_sound_control()
+    if window.stack.currentWidget() is not window.sound_control_view:
+        raise RuntimeError("Failed to open SoundControlView during smoke cycle")
+    window.sound_control_view.wizard_button.click()
+    if window.stack.currentWidget() is not window.wizard_view:
+        raise RuntimeError("Failed to open TuningWizardView from SoundControlView")
+
+    window.wizard_view.next_button.click()
+    if window.wizard_view.current_step() != 1:
+        raise RuntimeError("Wizard did not advance to Step 2 (speech tuning)")
+    window.wizard_view.speech_tuning_step.skip_button.click()
+    if window.wizard_view.current_step() != 2:
+        raise RuntimeError("Skipping Step 2 did not advance to Step 3")
+
+    window.wizard_view.prev_button.click()
+    if window.wizard_view.current_step() != 1:
+        raise RuntimeError("Wizard did not return to Step 2")
+    window.wizard_view.speech_tuning_step.start_button.click()
+    while window.wizard_view.speech_tuning_step.is_running():
+        st_session = window.wizard_view.speech_tuning_step.session
+        if st_session is None or st_session.current_prompt is None:
+            raise RuntimeError("Speech tuning session ended unexpectedly during smoke cycle")
+        st_prompt = st_session.current_prompt
+        if st_prompt.ear == "left":
+            window.wizard_view.speech_tuning_step.unheard_button.click()
+        else:
+            window.wizard_view.speech_tuning_step.submit_response(st_prompt.target_text)
+
+    window.wizard_view.next_button.click()
+    window.wizard_view.clarity_step.set_value(5.0, emit=True)
+    window.wizard_view.next_button.click()
+    window.wizard_view.dynamic_step.set_value(4.0, emit=True)
+    window.wizard_view.next_button.click()
+    window.wizard_view.volume_step.set_value(1.5, emit=True)
+    window.wizard_view.apply_button.click()
+
+    enhancer_path = Path(results_dir) / ACTIVE_ENHANCER_FILENAME
+    if not enhancer_path.exists():
+        raise RuntimeError("Smoke cycle did not save active_enhancer.json")
+    saved_enhancer = SoundEnhancerSettings.load_json(enhancer_path)
+    if not saved_enhancer.enabled or saved_enhancer.eq_left_db == saved_enhancer.eq_right_db:
+        raise RuntimeError("Smoke cycle did not persist enabled asymmetric L/R profile")
+
+    window.wizard_view.home_button.click()
+    if window.stack.currentWidget() is not window.sound_control_view:
+        raise RuntimeError("Wizard home button did not return to SoundControlView")
+
     window.close()
     return exported
 
@@ -414,9 +477,8 @@ def main(argv: list[str] | None = None) -> int:
 
     from speechclarity.audio.live_stream import SoundDeviceLiveStream
 
-    loaded_settings, _loaded, _warn = load_active_enhancer_settings(
-        RESULTS_DIR / ACTIVE_ENHANCER_FILENAME
-    )
+    enhancer_state = load_active_enhancer_settings(RESULTS_DIR / ACTIVE_ENHANCER_FILENAME)
+    loaded_settings, _loaded, _warn = enhancer_state
     start_minimized = "--minimized" in args
     app = create_application(argv)
     app.setQuitOnLastWindowClosed(False)
@@ -424,6 +486,7 @@ def main(argv: list[str] | None = None) -> int:
         live_stream=SoundDeviceLiveStream(settings=loaded_settings),
         start_view="sound_control",
         enable_tray=True,
+        initial_enhancer_state=enhancer_state,
     )
     window.sound_control_view.ensure_live_stream_synced()
     window._sync_tray_state()
