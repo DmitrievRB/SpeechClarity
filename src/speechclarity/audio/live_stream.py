@@ -45,6 +45,7 @@ class LiveAudioStream(Protocol):
 
     sample_rate_hz: int
     is_running: bool
+    is_bypassed: bool
     using_fallback: bool
     last_error: str | None
 
@@ -54,6 +55,10 @@ class LiveAudioStream(Protocol):
 
     def stop(self) -> None:
         """Stop active streaming cleanly."""
+        ...
+
+    def set_bypass(self, bypassed: bool) -> None:
+        """Toggle 1-to-1 pass-through bypass without dropping the audio stream."""
         ...
 
     def update_settings(self, settings: SoundEnhancerSettings) -> None:
@@ -151,6 +156,7 @@ class SoundDeviceLiveStream:
         self.output_device = output_device
         self.processor = EnhancerProcessor(settings=settings, sample_rate_hz=self.sample_rate_hz)
         self.is_running = False
+        self.is_bypassed = False
         self.using_fallback = False
         self.last_error: str | None = None
         self.active_input_name: str | None = None
@@ -206,8 +212,10 @@ class SoundDeviceLiveStream:
     ) -> None:
         try:
             stereo_in = _to_stereo_float32(indata, frames)
-            processed = self.processor.process(stereo_in)
-            outdata[:, :] = processed
+            if self.is_bypassed:
+                outdata[:, :] = stereo_in
+            else:
+                outdata[:, :] = self.processor.process(stereo_in)
         except Exception as exc:  # pragma: no cover - defensive PortAudio guard
             outdata.fill(0.0)
             self.last_error = str(exc)
@@ -261,6 +269,11 @@ class SoundDeviceLiveStream:
                 if callable(close_fn):
                     close_fn()
 
+    def set_bypass(self, bypassed: bool) -> None:
+        self.is_bypassed = bool(bypassed)
+        if not self.is_bypassed:
+            self.processor.reset()
+
     def update_settings(self, settings: SoundEnhancerSettings) -> None:
         self.processor.update_settings(settings)
 
@@ -279,11 +292,13 @@ class FakeLiveStream:
         self.simulate_vbcable_missing = simulate_vbcable_missing
         self.processor = EnhancerProcessor(settings=settings, sample_rate_hz=self.sample_rate_hz)
         self.is_running = False
+        self.is_bypassed = False
         self.using_fallback = False
         self.last_error: str | None = None
         self.start_calls = 0
         self.stop_calls = 0
         self.settings_history: list[SoundEnhancerSettings] = []
+        self.bypass_history: list[bool] = []
 
     def list_input_devices(self) -> list[StreamDeviceInfo]:
         if self.simulate_vbcable_missing:
@@ -326,10 +341,18 @@ class FakeLiveStream:
         self.stop_calls += 1
         self.is_running = False
 
+    def set_bypass(self, bypassed: bool) -> None:
+        self.is_bypassed = bool(bypassed)
+        self.bypass_history.append(self.is_bypassed)
+        if not self.is_bypassed:
+            self.processor.reset()
+
     def update_settings(self, settings: SoundEnhancerSettings) -> None:
         self.settings_history.append(settings.model_copy(deep=True))
         self.processor.update_settings(settings)
 
     def process_chunk(self, indata: np.ndarray) -> np.ndarray:
-        """Pass a test chunk through the enhancer processor."""
+        """Pass a test chunk through the enhancer processor (or 1-to-1 if bypassed)."""
+        if self.is_bypassed:
+            return _to_stereo_float32(indata, int(np.asarray(indata).shape[0]))
         return self.processor.process(indata)

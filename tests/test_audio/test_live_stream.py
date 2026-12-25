@@ -317,3 +317,65 @@ def test_pick_safe_output_avoids_windows_mappers_vbcable_and_fxsound_same_hostap
     assert len(created) == 1
     assert created[0].kwargs["device"] == (2, 6)
     assert stream.active_output_name == "Динамики (WALKER WBT-83)"
+
+
+def test_live_stream_bypass_passthrough_fake_and_sounddevice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loud_settings = SoundEnhancerSettings(
+        enabled=True, clarity=10.0, dynamic_boost=10.0, volume_db=12.0
+    )
+    indata = _sine_stereo(1500.0, 2048, amp=0.1)
+
+    fake = FakeLiveStream(loud_settings)
+    assert fake.is_bypassed is False
+    fake.set_bypass(True)
+    assert fake.is_bypassed is True
+    bypassed = fake.process_chunk(indata)
+    np.testing.assert_allclose(bypassed, indata, atol=1e-6)
+
+    fake.set_bypass(False)
+    assert fake.is_bypassed is False
+    assert fake.bypass_history == [True, False]
+    processed = fake.process_chunk(indata)
+    assert compute_rms(processed) > compute_rms(indata) * 1.5
+
+    created: list[_FakeSDStream] = []
+    fake_devices = [
+        {
+            "name": "CABLE Output (VB-Audio Virtual Cable)",
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+            "default_samplerate": 48000.0,
+        },
+        {
+            "name": "Walker WBT-83",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+        },
+    ]
+
+    def _make_stream(**kwargs: object) -> _FakeSDStream:
+        obj = _FakeSDStream(**kwargs)
+        created.append(obj)
+        return obj
+
+    monkeypatch.setattr(
+        live_module,
+        "sd",
+        SimpleNamespace(query_devices=lambda: fake_devices, Stream=_make_stream),
+    )
+
+    stream = SoundDeviceLiveStream(loud_settings, sample_rate_hz=SAMPLE_RATE_HZ, blocksize=2048)
+    assert stream.start() is True
+    stream.set_bypass(True)
+    out_bypass = np.zeros_like(indata)
+    created[0].callback(indata, out_bypass, 2048, None, None)
+    np.testing.assert_allclose(out_bypass, indata, atol=1e-6)
+
+    stream.set_bypass(False)
+    out_active = np.zeros_like(indata)
+    created[0].callback(indata, out_active, 2048, None, None)
+    assert compute_rms(out_active) > compute_rms(indata) * 1.5
+    stream.stop()

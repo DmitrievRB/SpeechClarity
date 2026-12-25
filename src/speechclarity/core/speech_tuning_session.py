@@ -35,7 +35,7 @@ class SpeechTuningConfig:
     min_choices: int = 3
     max_choices: int = 4
     speech_level_dbfs: float = HEADROOM_DBFS
-    pink_noise_snr_db: float | None = 4.0
+    pink_noise_snr_db: float | None = None
     max_replays: int = MAX_REPLAYS_PER_TRIAL
     fade_ms: float = FADE_MS
     low_accuracy_threshold: float = 0.75

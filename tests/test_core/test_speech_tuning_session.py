@@ -269,3 +269,7 @@ def test_speech_tuning_respects_delta_and_absolute_gain_clamps(
     # Clamped to baseline (4.0) + max_delta_db (4.0) = 8.0
     assert by_key[("right", 4000)].new_gain_db == pytest.approx(8.0)
     assert by_key[("right", 4000)].delta_db == pytest.approx(0.5)
+
+
+def test_speech_tuning_default_has_no_pink_noise() -> None:
+    assert SpeechTuningConfig().pink_noise_snr_db is None
