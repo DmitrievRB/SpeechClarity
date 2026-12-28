@@ -4,11 +4,11 @@
 
 **Персональная речевая настройка звука (L/R), скрининг слуха и обучаемая авторегулировка громкости звонков для Windows**
 
-[![Release](https://img.shields.io/badge/release-bt1.0.0-blue?style=flat-square)](https://github.com/DmitrievRB/SpeechClarity/releases/tag/bt1.0.0)
+[![Release](https://img.shields.io/badge/release-1.0.0-blue?style=flat-square)](https://github.com/DmitrievRB/SpeechClarity/releases/tag/v1.0.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](https://github.com/DmitrievRB/SpeechClarity/releases)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![UI](https://img.shields.io/badge/UI-PySide6%20%2B%20pyqtgraph-41CD52?style=flat-square)](pyproject.toml)
-[![Status](https://img.shields.io/badge/status-bt1.0.0-orange?style=flat-square)](https://github.com/DmitrievRB/SpeechClarity/releases/tag/bt1.0.0)
+[![Status](https://img.shields.io/badge/status-Stable%201.0.0-brightgreen?style=flat-square)](https://github.com/DmitrievRB/SpeechClarity/releases/tag/v1.0.0)
 
 ![SpeechClarity — персональная настройка чёткости речи](docs/images/hero_banner.png)
 
@@ -160,10 +160,10 @@
 
 ## Быстрый старт
 
-### Вариант 1: Готовая сборка Windows (`bt1.0.0`)
+### Вариант 1: Готовая сборка Windows (`v1.0.0`)
 
-1. Перейдите в раздел [Releases → bt1.0.0](https://github.com/DmitrievRB/SpeechClarity/releases/tag/bt1.0.0).
-2. Скачайте архив сборки и распакуйте его в любую папку.
+1. Перейдите в раздел [Releases → v1.0.0](https://github.com/DmitrievRB/SpeechClarity/releases/tag/v1.0.0).
+2. Скачайте архив **`SpeechClarity-1.0.0-win64.zip`** и распакуйте его в любую папку.
 3. Запустите **`SpeechClarity.exe`**.
 
 ### Вариант 2: Запуск из исходников (для разработчиков)
