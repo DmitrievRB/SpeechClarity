@@ -2,6 +2,7 @@
 
 from speechclarity.audio.backend import AudioBackend, AudioDeviceInfo, validate_stereo_buffer
 from speechclarity.audio.fake_backend import FakeAudioBackend, PlayedAudio
+from speechclarity.audio.level_ring import BlockFeatureRing, BlockFeatures
 from speechclarity.audio.live_stream import (
     FakeLiveStream,
     LiveAudioStream,
@@ -14,6 +15,8 @@ from speechclarity.audio.sounddevice_backend import SoundDeviceBackend
 __all__ = [
     "AudioBackend",
     "AudioDeviceInfo",
+    "BlockFeatureRing",
+    "BlockFeatures",
     "FakeAudioBackend",
     "FakeLiveStream",
     "LiveAudioStream",

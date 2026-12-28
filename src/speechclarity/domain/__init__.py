@@ -1,5 +1,13 @@
 """Domain data contracts and Pydantic v2 models."""
 
+from .call_level import (
+    CALL_AUTO_LEVEL_FILENAME,
+    MAX_CALL_HISTORY,
+    CallAutoLevelProfile,
+    CallRecord,
+    HotkeySpec,
+    load_call_level_profile,
+)
 from .models import (
     ACTIVE_ENHANCER_FILENAME,
     AXAnswer,
@@ -24,10 +32,15 @@ __all__ = [
     "AXAnswer",
     "AXTrial",
     "BandResult",
+    "CALL_AUTO_LEVEL_FILENAME",
+    "CallAutoLevelProfile",
+    "CallRecord",
     "DINTrial",
     "EarChannel",
     "EarMode",
     "HearingProfile",
+    "HotkeySpec",
+    "MAX_CALL_HISTORY",
     "Manifest",
     "ProfileExportSettings",
     "ProfileMetrics",
@@ -36,4 +49,5 @@ __all__ = [
     "Stimulus",
     "StimulusType",
     "VoiceGender",
+    "load_call_level_profile",
 ]

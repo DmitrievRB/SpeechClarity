@@ -10,11 +10,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QCloseEvent, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
-    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMenu,
-    QPushButton,
     QStackedWidget,
     QSystemTrayIcon,
     QVBoxLayout,
@@ -26,6 +24,7 @@ from speechclarity.audio.live_stream import LiveAudioStream
 from speechclarity.audio.sounddevice_backend import SoundDeviceBackend
 from speechclarity.config import DATASET_DIR, RESULTS_DIR
 from speechclarity.core.stimuli import StimulusRepository
+from speechclarity.domain.call_level import CALL_AUTO_LEVEL_FILENAME
 from speechclarity.domain.models import (
     ACTIVE_ENHANCER_FILENAME,
     HearingProfile,
@@ -34,11 +33,14 @@ from speechclarity.domain.models import (
 )
 from speechclarity.ui.autostart import is_autostart_enabled, set_autostart_enabled
 from speechclarity.ui.calibration_view import CalibrationView
+from speechclarity.ui.call_mode_controller import CallModeController
+from speechclarity.ui.details_view import DetailsView
 from speechclarity.ui.enhancer_summary import load_active_enhancer_settings
 from speechclarity.ui.report_view import ReportView
 from speechclarity.ui.sound_control_view import SoundControlView
 from speechclarity.ui.test_view import TestView
 from speechclarity.ui.texts import APP_TITLE
+from speechclarity.ui.theme import CYAN_STRONG, apply_cyan_theme
 from speechclarity.ui.wizard_view import TuningWizardView
 
 StartViewMode = Literal["calibration", "sound_control"]
@@ -49,10 +51,10 @@ def _make_tray_icon(enabled: bool) -> QIcon:
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor("#16a34a" if enabled else "#52525b"))
+    painter.setBrush(QColor(CYAN_STRONG if enabled else "#475569"))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.drawEllipse(1, 1, 30, 30)
-    painter.setPen(QColor("#ffffff"))
+    painter.setPen(QColor("#ffffff" if not enabled else "#083344"))
     font = QFont("Segoe UI", 10)
     font.setBold(True)
     painter.setFont(font)
@@ -74,12 +76,13 @@ class MainWindow(QMainWindow):
         results_dir: Path = RESULTS_DIR,
         start_view: StartViewMode = "calibration",
         enable_tray: bool = False,
+        enable_hotkeys: bool = False,
         initial_enhancer_state: tuple[SoundEnhancerSettings, bool, str | None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(APP_TITLE)
-        self.resize(980, 740)
+        self.resize(860, 620)
 
         self.audio_backend: AudioBackend = audio_backend or SoundDeviceBackend()
         self.live_stream = live_stream
@@ -93,6 +96,7 @@ class MainWindow(QMainWindow):
         self._tray_notified = False
         self.tray_icon: QSystemTrayIcon | None = None
         self.tray_toggle_action: QAction | None = None
+        self.tray_call_action: QAction | None = None
         self.tray_autostart_action: QAction | None = None
 
         if repository is None:
@@ -108,27 +112,13 @@ class MainWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
-
-        self._step_labels: list[QLabel] = []
-        steps_row = QHBoxLayout()
-        self.open_sound_control_button = QPushButton("Управление звуком")
-        self.open_sound_control_button.clicked.connect(self.open_sound_control)
-        steps_row.addWidget(self.open_sound_control_button)
-        steps_row.addSpacing(8)
-        for title in ("1. Подготовка", "2. Проверка частот", "3. Результат и экспорт"):
-            lbl = QLabel(title)
-            steps_row.addWidget(lbl)
-            self._step_labels.append(lbl)
-        steps_row.addStretch(1)
-        self.open_wizard_button = QPushButton("5-этапная настройка звука")
-        self.open_wizard_button.clicked.connect(self.open_tuning_wizard)
-        steps_row.addWidget(self.open_wizard_button)
-        layout.addLayout(steps_row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         self.error_banner = QLabel()
         self.error_banner.setWordWrap(True)
         self.error_banner.setStyleSheet(
-            "background-color: #7f1d1d; color: #fecaca; padding: 8px; border-radius: 6px;"
+            "background-color: #7f1d1d; color: #fecaca; padding: 8px 14px;"
         )
         self.error_banner.setText(self.dataset_load_error or "")
         self.error_banner.setVisible(bool(self.dataset_load_error))
@@ -160,7 +150,22 @@ class MainWindow(QMainWindow):
             results_dir=self.results_dir,
             initial_state=enhancer_state,
         )
+        self.details_view = DetailsView(
+            self.repository,
+            self.audio_backend,
+            lambda: self.sound_control_view.settings,
+        )
         self.active_enhancer_settings: SoundEnhancerSettings = self.sound_control_view.settings
+        self.call_controller = CallModeController(
+            repository=self.repository,
+            live_stream=self.live_stream,
+            settings_provider=lambda: self.sound_control_view.settings,
+            results_dir=self.results_dir,
+            enable_hotkeys=enable_hotkeys,
+            parent=self,
+        )
+        self._sync_details_view()
+        self.details_view.set_autostart_checked(is_autostart_enabled())
 
         self.calibration_view.set_repository(self.repository)
         for view in (
@@ -169,6 +174,7 @@ class MainWindow(QMainWindow):
             self.report_view,
             self.wizard_view,
             self.sound_control_view,
+            self.details_view,
         ):
             self.stack.addWidget(view)
 
@@ -179,8 +185,23 @@ class MainWindow(QMainWindow):
         self.wizard_view.settings_applied.connect(self._on_enhancer_settings_applied)
         self.wizard_view.back_to_main_requested.connect(self._on_wizard_closed)
         self.sound_control_view.open_wizard_requested.connect(self.open_tuning_wizard)
-        self.sound_control_view.open_report_requested.connect(self.open_report_view)
+        self.sound_control_view.open_details_requested.connect(self.open_details_view)
         self.sound_control_view.settings_changed.connect(self._on_sound_control_changed)
+        self.details_view.back_requested.connect(self.open_sound_control)
+        self.details_view.headphones_changed.connect(
+            self.sound_control_view.set_headphones_model
+        )
+        self.details_view.autostart_toggled.connect(self._on_autostart_toggled)
+        self.details_view.reset_requested.connect(self.sound_control_view.reset_to_defaults)
+        self.details_view.reset_call_learning_requested.connect(
+            self.call_controller.reset_learning
+        )
+        self.details_view.call_hotkey_changed.connect(self._on_call_hotkey_changed)
+        self.call_controller.enable_processing_requested.connect(
+            self._enable_processing_from_overlay
+        )
+        self.call_controller.profile_changed.connect(lambda _p: self._sync_details_view())
+        self.call_controller.call_state_changed.connect(lambda _active: self._sync_tray_state())
 
         if start_view == "sound_control":
             self.open_sound_control()
@@ -203,6 +224,11 @@ class MainWindow(QMainWindow):
         )
         menu.addAction(toggle_action)
 
+        call_action = QAction(f"Звонок ({self.call_controller.hotkey_label})", self)
+        call_action.setCheckable(True)
+        call_action.triggered.connect(self.call_controller.toggle_call)
+        menu.addAction(call_action)
+
         autostart_action = QAction("Запускать с Windows (в трее)", self)
         autostart_action.setCheckable(True)
         autostart_action.setChecked(is_autostart_enabled())
@@ -219,16 +245,19 @@ class MainWindow(QMainWindow):
         tray.activated.connect(self._on_tray_activated)
         self.tray_icon = tray
         self.tray_toggle_action = toggle_action
+        self.tray_call_action = call_action
         self.tray_autostart_action = autostart_action
         self._sync_tray_state()
         tray.show()
 
     def _on_autostart_toggled(self, checked: bool) -> None:
         ok, _err = set_autostart_enabled(checked)
-        if not ok and self.tray_autostart_action is not None:
+        actual = checked if ok else is_autostart_enabled()
+        if self.tray_autostart_action is not None:
             self.tray_autostart_action.blockSignals(True)
-            self.tray_autostart_action.setChecked(is_autostart_enabled())
+            self.tray_autostart_action.setChecked(actual)
             self.tray_autostart_action.blockSignals(False)
+        self.details_view.set_autostart_checked(actual)
 
     def _sync_tray_state(self) -> None:
         enabled = bool(self.active_enhancer_settings.enabled)
@@ -242,6 +271,11 @@ class MainWindow(QMainWindow):
             self.tray_toggle_action.blockSignals(True)
             self.tray_toggle_action.setChecked(enabled)
             self.tray_toggle_action.blockSignals(False)
+        if self.tray_call_action is not None:
+            self.tray_call_action.blockSignals(True)
+            self.tray_call_action.setText(f"Звонок ({self.call_controller.hotkey_label})")
+            self.tray_call_action.setChecked(self.call_controller.is_active)
+            self.tray_call_action.blockSignals(False)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
@@ -262,43 +296,61 @@ class MainWindow(QMainWindow):
         if isinstance(app, QApplication):
             app.quit()
 
-    def _update_nav_styles(
-        self, *, active_step: int | None = None, on_control: bool = False
-    ) -> None:
-        for idx, lbl in enumerate(self._step_labels):
-            if idx == active_step:
-                lbl.setStyleSheet("font-weight: bold; color: #60a5fa;")
-            else:
-                lbl.setStyleSheet("color: #9ca3af;")
-        self.open_sound_control_button.setStyleSheet(
-            "font-weight: bold; color: #34d399;" if on_control else ""
+    def _sync_details_view(self) -> None:
+        text, color = self.sound_control_view.stream_status()
+        self.details_view.set_stream_status(text, color)
+        self.details_view.set_headphones_model(self.sound_control_view.headphones_model())
+        prof = self.call_controller.profile
+        self.details_view.set_call_level_status(
+            self.call_controller.hotkey_label,
+            self.call_controller.learning_status_text(),
+            can_reset=(prof.learned_calls > 0 or bool(prof.history) or prof.bias_db != 0.0),
         )
+
+    def _on_call_hotkey_changed(self, label: str) -> None:
+        self.call_controller.set_hotkey_preset(label)
+        self._sync_tray_state()
+
+    def _enable_processing_from_overlay(self) -> None:
+        if not self.sound_control_view.power_button.isChecked():
+            self.sound_control_view.power_button.setChecked(True)
+        else:
+            self.sound_control_view.ensure_live_stream_synced()
+        self.call_controller.refresh_processing_state()
 
     def _set_active_step(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        self._update_nav_styles(active_step=index)
 
     def open_sound_control(self) -> None:
         self.test_view.abort_session()
         self.report_view.stop_preview()
         self.wizard_view.stop_all()
+        self.details_view.stop_preview()
+        self._sync_details_view()
         self.stack.setCurrentWidget(self.sound_control_view)
-        self._update_nav_styles(on_control=True)
+
+    def open_details_view(self) -> None:
+        self.test_view.abort_session()
+        self.report_view.stop_preview()
+        self.wizard_view.stop_all()
+        self._sync_details_view()
+        self.details_view.set_autostart_checked(is_autostart_enabled())
+        self.stack.setCurrentWidget(self.details_view)
 
     def open_report_view(self) -> None:
         self.wizard_view.stop_all()
-        self.sound_control_view.stop_preview()
+        self.details_view.stop_preview()
         self._set_active_step(2)
 
     def open_tuning_wizard(self) -> None:
+        self.call_controller.end_call(immediate=True)
         current = self.stack.currentIndex()
         if current in (0, 2, 4):
             self._return_step_index = current
         self.test_view.abort_session()
         self.report_view.stop_preview()
-        self.sound_control_view.stop_preview()
+        self.details_view.stop_preview()
         self.stack.setCurrentWidget(self.wizard_view)
-        self._update_nav_styles()
         self.wizard_view.start_fresh_test(
             headphones_model=self.sound_control_view.headphones_model()
         )
@@ -322,7 +374,14 @@ class MainWindow(QMainWindow):
         self._set_active_step(0)
 
     def _on_sound_control_changed(self, settings: SoundEnhancerSettings) -> None:
+        was_enabled = self.active_enhancer_settings.enabled
         self.active_enhancer_settings = settings
+        if was_enabled and not settings.enabled and self.call_controller.is_active:
+            self.call_controller.end_call(immediate=True)
+        else:
+            self.call_controller.refresh_processing_state()
+        self._sync_details_view()
+        self.details_view.refresh_preview_if_active()
         self._sync_tray_state()
 
     def _on_enhancer_settings_applied(self, settings: SoundEnhancerSettings) -> None:
@@ -331,6 +390,7 @@ class MainWindow(QMainWindow):
             settings, save=False, notify_stream=False
         )
         self.sound_control_view.ensure_live_stream_synced()
+        self.call_controller.schedule_reference_refresh()
         self._sync_tray_state()
         self.open_sound_control()
 
@@ -354,8 +414,10 @@ class MainWindow(QMainWindow):
                     3000,
                 )
             return
+        self.call_controller.shutdown()
         self.test_view.abort_session()
         self.wizard_view.stop_all()
+        self.details_view.stop_preview()
         self.sound_control_view.stop_all()
         if self.tray_icon is not None:
             self.tray_icon.hide()
@@ -363,11 +425,12 @@ class MainWindow(QMainWindow):
 
 
 def create_application(argv: list[str] | None = None) -> QApplication:
-    """Return an existing QApplication or create a new one."""
+    """Return an existing QApplication or create a new one with the Cyan theme."""
     app = QApplication.instance()
-    if isinstance(app, QApplication):
-        return app
-    return QApplication(argv if argv is not None else sys.argv)
+    if not isinstance(app, QApplication):
+        app = QApplication(argv if argv is not None else sys.argv)
+    apply_cyan_theme(app)
+    return app
 
 
 def run_smoke_cycle(
@@ -497,6 +560,32 @@ def run_smoke_cycle(
     if not saved_enhancer.enabled or saved_enhancer.eq_left_db == saved_enhancer.eq_right_db:
         raise RuntimeError("Smoke cycle did not persist enabled asymmetric L/R profile")
 
+    # Exercise CallModeController overlay/metering lifecycle without altering active_enhancer.json.
+    before_bytes = enhancer_path.read_bytes()
+    window.call_controller.start_call()
+    if not window.call_controller.is_active or window.call_controller.overlay.isHidden():
+        raise RuntimeError("CallModeController failed to activate overlay during smoke cycle")
+    for idx in range(120):
+        is_loud = (idx % 6) < 3
+        pre_e = 10.0 ** (-18.0 / 10.0) if is_loud else 10.0 ** (-62.0 / 10.0)
+        post_e = 10.0 ** (-16.0 / 10.0) if is_loud else 10.0 ** (-62.0 / 10.0)
+        peak = 0.25 if is_loud else 0.001
+        live_stream.inject_feature(pre_e, pre_e * 0.6, post_e, peak, 0.05)
+    update = window.call_controller.poll_now()
+    if update is None or update.phase not in ("provisional", "locked"):
+        raise RuntimeError("CallModeController did not advance phase on synthetic speech")
+    window.call_controller.overlay.louder_button.click()
+    if window.call_controller.session.phase != "locked":
+        raise RuntimeError("Manual overlay adjustment did not lock call session")
+    window.call_controller.end_call(immediate=True)
+    if not window.call_controller.overlay.isHidden():
+        raise RuntimeError("Call overlay did not hide on end_call")
+    call_profile_path = Path(results_dir) / CALL_AUTO_LEVEL_FILENAME
+    if not call_profile_path.exists():
+        raise RuntimeError("Smoke cycle did not save call_auto_level.json")
+    if enhancer_path.read_bytes() != before_bytes:
+        raise RuntimeError("Call mode unexpectedly modified active_enhancer.json")
+
     window.close()
     return exported
 
@@ -520,6 +609,7 @@ def main(argv: list[str] | None = None) -> int:
         live_stream=SoundDeviceLiveStream(settings=loaded_settings),
         start_view="sound_control",
         enable_tray=True,
+        enable_hotkeys=True,
         initial_enhancer_state=enhancer_state,
     )
     window.sound_control_view.ensure_live_stream_synced()

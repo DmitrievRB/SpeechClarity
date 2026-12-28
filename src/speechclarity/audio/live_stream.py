@@ -9,6 +9,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 import sounddevice as sd
 
+from speechclarity.audio.level_ring import BlockFeatureRing, BlockFeatures
 from speechclarity.config import SAMPLE_RATE_HZ
 from speechclarity.domain.models import SoundEnhancerSettings
 from speechclarity.dsp.enhancer import EnhancerProcessor
@@ -63,6 +64,19 @@ class LiveAudioStream(Protocol):
 
     def update_settings(self, settings: SoundEnhancerSettings) -> None:
         """Hot-update enhancer settings without restarting the audio stream."""
+        ...
+
+    @property
+    def feature_ring(self) -> BlockFeatureRing | None:
+        """Optional SPSC ring buffer collecting pre/post-WDRC call metering features."""
+        ...
+
+    def set_call_trim_db(self, db: float) -> None:
+        """Atomically set relative call volume trim in dB without recompiling filters."""
+        ...
+
+    def set_metering_enabled(self, enabled: bool) -> None:
+        """Enable or disable per-block call level metering."""
         ...
 
     def list_input_devices(self) -> list[StreamDeviceInfo]:
@@ -269,9 +283,22 @@ class SoundDeviceLiveStream:
                 if callable(close_fn):
                     close_fn()
 
+    @property
+    def feature_ring(self) -> BlockFeatureRing:
+        return self.processor.feature_ring
+
+    def set_call_trim_db(self, db: float) -> None:
+        self.processor.set_call_trim_db(db)
+
+    def set_metering_enabled(self, enabled: bool) -> None:
+        self.processor.set_metering_enabled(enabled)
+
     def set_bypass(self, bypassed: bool) -> None:
         self.is_bypassed = bool(bypassed)
-        if not self.is_bypassed:
+        if self.is_bypassed:
+            self.set_call_trim_db(0.0)
+            self.set_metering_enabled(False)
+        else:
             self.processor.reset()
 
     def update_settings(self, settings: SoundEnhancerSettings) -> None:
@@ -341,10 +368,48 @@ class FakeLiveStream:
         self.stop_calls += 1
         self.is_running = False
 
+    @property
+    def feature_ring(self) -> BlockFeatureRing:
+        return self.processor.feature_ring
+
+    def set_call_trim_db(self, db: float) -> None:
+        self.processor.set_call_trim_db(db)
+
+    def set_metering_enabled(self, enabled: bool) -> None:
+        self.processor.set_metering_enabled(enabled)
+
+    def inject_feature(
+        self,
+        pre_energy: float,
+        speech_band_energy: float,
+        post_energy: float,
+        post_peak: float,
+        dt_sec: float,
+    ) -> None:
+        """Inject one synthetic metering frame into the feature ring for tests."""
+        self.processor.feature_ring.push(
+            pre_energy, speech_band_energy, post_energy, post_peak, dt_sec
+        )
+
+    def inject_features(self, frames: BlockFeatures) -> None:
+        """Inject a batch of synthetic metering frames into the feature ring for tests."""
+        ring = self.processor.feature_ring
+        for i in range(len(frames)):
+            ring.push(
+                float(frames.pre_energy[i]),
+                float(frames.speech_band_energy[i]),
+                float(frames.post_energy[i]),
+                float(frames.post_peak[i]),
+                float(frames.dt_sec[i]),
+            )
+
     def set_bypass(self, bypassed: bool) -> None:
         self.is_bypassed = bool(bypassed)
         self.bypass_history.append(self.is_bypassed)
-        if not self.is_bypassed:
+        if self.is_bypassed:
+            self.set_call_trim_db(0.0)
+            self.set_metering_enabled(False)
+        else:
             self.processor.reset()
 
     def update_settings(self, settings: SoundEnhancerSettings) -> None:

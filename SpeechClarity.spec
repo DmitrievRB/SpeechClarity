@@ -35,7 +35,10 @@ a = Analysis(
     [str(PROJECT_ROOT / "src" / "speechclarity" / "ui" / "main.py")],
     pathex=[str(PROJECT_ROOT / "src")],
     binaries=[],
-    datas=[(str(PROJECT_ROOT / "dataset"), "dataset")],
+    datas=[
+        (str(PROJECT_ROOT / "dataset"), "dataset"),
+        (str(PROJECT_ROOT / "src" / "speechclarity" / "ui" / "assets"), "speechclarity/ui/assets"),
+    ],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

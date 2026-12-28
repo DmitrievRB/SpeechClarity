@@ -10,6 +10,7 @@ from speechclarity.core.stimuli import StimulusRepository
 from speechclarity.domain.models import SoundEnhancerSettings
 from speechclarity.ui.audio_helpers import list_preview_stimuli, render_enhancer_preview
 from speechclarity.ui.signal_lamp_widget import SignalLampWidget, audio_duration_ms
+from speechclarity.ui.theme import CYAN
 
 
 class WizardDoneWidget(qw.QWidget):
@@ -39,36 +40,39 @@ class WizardDoneWidget(qw.QWidget):
         self.check_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.check_label.setFixedSize(76, 76)
         self.check_label.setStyleSheet(
-            "font-size: 40px; font-weight: bold; color: #ffffff; "
-            "background-color: #16a34a; border-radius: 38px;"
+            f"font-size: 38px; font-weight: 700; color: {CYAN}; "
+            "background-color: rgba(6, 182, 212, 0.16); "
+            f"border: 2px solid {CYAN}; border-radius: 38px;"
         )
         root.addWidget(self.check_label, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.title_label = qw.QLabel("Готово")
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.title_label.setStyleSheet("font-size: 26px; font-weight: bold;")
+        self.title_label.setStyleSheet("font-size: 26px; font-weight: 700;")
         root.addWidget(self.title_label)
 
-        self.signal_lamp = SignalLampWidget("", diameter=44, active_color="#34d399")
+        self.signal_lamp = SignalLampWidget("", diameter=44, active_color=CYAN)
         root.addWidget(self.signal_lamp, alignment=Qt.AlignmentFlag.AlignCenter)
 
         toggle_row = qw.QHBoxLayout()
-        toggle_row.setSpacing(12)
         toggle_row.addStretch(1)
+        seg = qw.QFrame()
+        seg.setProperty("segmented", True)
+        seg_layout = qw.QHBoxLayout(seg)
+        seg_layout.setContentsMargins(4, 4, 4, 4)
+        seg_layout.setSpacing(4)
         self.before_button = qw.QPushButton("Было")
         self.after_button = qw.QPushButton("Стало")
         self._group = qw.QButtonGroup(self)
         self._group.setExclusive(True)
         for btn in (self.before_button, self.after_button):
             btn.setCheckable(True)
-            btn.setMinimumSize(148, 52)
-            btn.setStyleSheet(
-                "QPushButton { font-size: 16px; font-weight: bold; border-radius: 8px; "
-                "background-color: #27272a; color: #e4e4e7; }"
-                "QPushButton:checked { background-color: #2563eb; color: #ffffff; }"
-            )
+            btn.setProperty("segment", "toggle")
+            btn.setMinimumSize(140, 44)
+            btn.setStyleSheet("font-size: 16px;")
             self._group.addButton(btn)
-            toggle_row.addWidget(btn)
+            seg_layout.addWidget(btn)
+        toggle_row.addWidget(seg)
         toggle_row.addStretch(1)
         self.after_button.setChecked(True)
         self.before_button.clicked.connect(lambda: self.play_preview(corrected=False))
@@ -78,11 +82,9 @@ class WizardDoneWidget(qw.QWidget):
         root.addSpacing(8)
 
         self.apply_button = qw.QPushButton("Применить и включить")
-        self.apply_button.setMinimumSize(280, 58)
-        self.apply_button.setStyleSheet(
-            "font-size: 18px; font-weight: bold; background-color: #16a34a; "
-            "color: #ffffff; border-radius: 10px; padding: 0 24px;"
-        )
+        self.apply_button.setProperty("variant", "primary")
+        self.apply_button.setMinimumSize(280, 56)
+        self.apply_button.setStyleSheet("font-size: 17px; border-radius: 12px; padding: 0 24px;")
         self.apply_button.clicked.connect(self.apply_requested.emit)
         root.addWidget(self.apply_button, alignment=Qt.AlignmentFlag.AlignCenter)
         root.addStretch(1)

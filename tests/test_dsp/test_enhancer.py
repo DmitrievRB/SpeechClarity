@@ -209,3 +209,90 @@ def test_auto_headroom_prevents_combined_eq_clarity_overload() -> None:
     out = processor.process(tone)
     assert np.all(np.isfinite(out))
     assert float(np.max(np.abs(out))) <= 1.0
+
+
+def test_call_trim_zero_matches_default_and_skips_filter_recompile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = SoundEnhancerSettings(
+        enabled=True, eq_left_db={2000: 4.0}, clarity=5.0, dynamic_boost=4.0, volume_db=-2.0
+    )
+    tone = np.column_stack((_sine(1500.0, 0.1, amp=0.15), _sine(1500.0, 0.1, amp=0.15)))
+    proc_ref = EnhancerProcessor(settings=settings, sample_rate_hz=SAMPLE_RATE_HZ)
+    proc_trim = EnhancerProcessor(settings=settings, sample_rate_hz=SAMPLE_RATE_HZ)
+
+    def _fail_compile(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("_compile_filters must not be called by set_call_trim_db")
+
+    monkeypatch.setattr(proc_trim, "_compile_filters", _fail_compile)
+    proc_trim.set_call_trim_db(0.0)
+    assert proc_trim.call_trim_db == pytest.approx(0.0)
+    np.testing.assert_allclose(proc_trim.process(tone), proc_ref.process(tone), atol=1e-7)
+
+    proc_trim.set_call_trim_db(6.0)
+    assert proc_trim.call_trim_db == pytest.approx(6.0)
+
+
+def test_call_trim_30ms_ramp_and_total_volume_clamp() -> None:
+    settings = SoundEnhancerSettings(enabled=True, volume_db=8.0)
+    proc = EnhancerProcessor(settings=settings, sample_rate_hz=SAMPLE_RATE_HZ)
+    block = 512
+    tone = np.column_stack((_sine(1000.0, 0.12, amp=0.05), _sine(1000.0, 0.12, amp=0.05)))
+    proc.set_call_trim_db(8.0)  # 8 + 8 = 16 -> clamped to +12 dB (+4 dB effective trim)
+
+    outputs = [proc.process(tone[i : i + block]) for i in range(0, tone.shape[0], block)]
+    full_out = np.vstack(outputs)
+    in_rms = compute_rms(tone[:block])
+    first_gain_db = _db(compute_rms(full_out[:block]) / in_rms)
+    # Midway through 30 ms ramp (first 10.7 ms), gain is strictly between +8 and +12 dB.
+    assert 8.0 < first_gain_db < 11.8
+    # After > 60 ms, gain settles cleanly at the clamped +12.0 dB ceiling.
+    settled_gain_db = _db(compute_rms(full_out[-2048:]) / compute_rms(tone[-2048:]))
+    assert settled_gain_db == pytest.approx(12.0, abs=0.25)
+
+    # Reset snaps current_trim_gain directly to target_trim_gain.
+    proc.set_call_trim_db(-8.0)
+    proc.reset()
+    immediate = proc.process(tone[:block])
+    assert _db(compute_rms(immediate) / in_rms) == pytest.approx(0.0, abs=0.25)
+
+
+def test_metering_disabled_skips_ring_and_enabled_calibrates_pre_post_sines() -> None:
+    proc = EnhancerProcessor(
+        settings=SoundEnhancerSettings(enabled=True, volume_db=6.0),
+        sample_rate_hz=SAMPLE_RATE_HZ,
+    )
+    proc.set_call_trim_db(3.0)
+    amp = 0.2
+    speech_tone = _sine(1500.0, 0.1, amp=amp)
+    stereo_speech = np.column_stack((speech_tone, speech_tone))
+
+    assert proc.metering_enabled is False
+    proc.process(stereo_speech)
+    assert proc.feature_ring.write_index == 0
+
+    proc.set_metering_enabled(True)
+    cursor = proc.feature_ring.write_index
+    for start in range(0, stereo_speech.shape[0], 512):
+        proc.process(stereo_speech[start : start + 512])
+    batch, cursor, overrun = proc.feature_ring.read_since(cursor)
+    assert overrun is False
+    assert len(batch) > 0
+
+    expected_energy = 0.5 * (amp**2)
+    # Last blocks are steady state; volume_db and call_trim_db must NOT affect post_energy.
+    assert float(batch.pre_energy[-1]) == pytest.approx(expected_energy, rel=0.05)
+    assert float(batch.post_energy[-1]) == pytest.approx(expected_energy, rel=0.05)
+    assert float(batch.post_peak[-1]) == pytest.approx(amp, rel=0.05)
+    ratio_1500 = float(batch.speech_band_energy[-1]) / float(batch.pre_energy[-1])
+    assert ratio_1500 > 0.8
+
+    # Ringback 425 Hz must fall well below the 0.06 speech band ratio gate.
+    ring_tone = _sine(425.0, 0.1, amp=amp)
+    stereo_ring = np.column_stack((ring_tone, ring_tone))
+    for start in range(0, stereo_ring.shape[0], 512):
+        proc.process(stereo_ring[start : start + 512])
+    ring_batch, _, _ = proc.feature_ring.read_since(cursor)
+    ratio_425 = float(ring_batch.speech_band_energy[-1]) / float(ring_batch.pre_energy[-1])
+    assert ratio_425 < 0.03
+

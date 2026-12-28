@@ -1,3 +1,3 @@
 """SpeechClarity diagnostic package."""
 
-__version__ = "0.2.0"
+__version__ = "bt1.0.0"

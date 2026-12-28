@@ -892,7 +892,7 @@
       "pair_group": "disyllabic_1k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.425
+      "duration_sec": 0.621
     },
     {
       "id": "male_2000_pak",
@@ -903,7 +903,7 @@
       "pair_group": "plosives_pak_2k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.346
+      "duration_sec": 0.637
     },
     {
       "id": "male_2000_tak",
@@ -914,7 +914,7 @@
       "pair_group": "plosives_pak_2k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.362
+      "duration_sec": 0.586
     },
     {
       "id": "male_2000_kak",
@@ -925,7 +925,7 @@
       "pair_group": "plosives_pak_2k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.375
+      "duration_sec": 0.65
     },
     {
       "id": "male_2000_pot",
@@ -936,7 +936,7 @@
       "pair_group": "plosives_pot_2k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.338
+      "duration_sec": 0.675
     },
     {
       "id": "male_2000_tot",
@@ -947,7 +947,7 @@
       "pair_group": "plosives_pot_2k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.312
+      "duration_sec": 0.606
     },
     {
       "id": "male_2000_kot",
@@ -958,7 +958,7 @@
       "pair_group": "plosives_pot_2k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.325
+      "duration_sec": 0.591
     },
     {
       "id": "male_2000_pi",
@@ -969,7 +969,7 @@
       "pair_group": "plosives_pi_2k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.286
+      "duration_sec": 0.546
     },
     {
       "id": "male_2000_ti",
@@ -980,7 +980,7 @@
       "pair_group": "plosives_pi_2k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.287
+      "duration_sec": 0.537
     },
     {
       "id": "male_2000_ki",
@@ -991,7 +991,7 @@
       "pair_group": "plosives_pi_2k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.312
+      "duration_sec": 0.537
     },
     {
       "id": "male_3000_zha",
@@ -1002,7 +1002,7 @@
       "pair_group": "fricatives_3k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.375
+      "duration_sec": 0.662
     },
     {
       "id": "male_3000_sha",
@@ -1013,7 +1013,7 @@
       "pair_group": "fricatives_3k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.425
+      "duration_sec": 0.574
     },
     {
       "id": "male_3000_cha",
@@ -1024,7 +1024,7 @@
       "pair_group": "affricates_3k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.325
+      "duration_sec": 0.528
     },
     {
       "id": "male_3000_shcha",
@@ -1035,7 +1035,7 @@
       "pair_group": "affricates_3k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.459
+      "duration_sec": 0.578
     },
     {
       "id": "male_3000_azha",
@@ -1046,7 +1046,7 @@
       "pair_group": "disyllabic_3k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.45
+      "duration_sec": 0.466
     },
     {
       "id": "male_3000_asha",
@@ -1057,7 +1057,7 @@
       "pair_group": "disyllabic_3k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.512
+      "duration_sec": 0.483
     },
     {
       "id": "male_4000_sa",
@@ -1068,7 +1068,7 @@
       "pair_group": "sibilants_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.412
+      "duration_sec": 0.578
     },
     {
       "id": "male_4000_sha",
@@ -1079,7 +1079,7 @@
       "pair_group": "sibilants_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.425
+      "duration_sec": 0.574
     },
     {
       "id": "male_4000_fa",
@@ -1090,7 +1090,7 @@
       "pair_group": "sibilants_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.312
+      "duration_sec": 0.619
     },
     {
       "id": "male_4000_sapa",
@@ -1101,7 +1101,7 @@
       "pair_group": "logatomes_sapa_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.6
+      "duration_sec": 0.536
     },
     {
       "id": "male_4000_shapa",
@@ -1112,7 +1112,7 @@
       "pair_group": "logatomes_sapa_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.6
+      "duration_sec": 0.561
     },
     {
       "id": "male_4000_fapa",
@@ -1123,7 +1123,7 @@
       "pair_group": "logatomes_sapa_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.512
+      "duration_sec": 0.521
     },
     {
       "id": "male_4000_tapa",
@@ -1134,7 +1134,7 @@
       "pair_group": "logatomes_sapa_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.438
+      "duration_sec": 0.623
     },
     {
       "id": "male_4000_asa",
@@ -1145,7 +1145,7 @@
       "pair_group": "logatomes_asa_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.421
+      "duration_sec": 0.463
     },
     {
       "id": "male_4000_asha",
@@ -1156,7 +1156,7 @@
       "pair_group": "logatomes_asa_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.512
+      "duration_sec": 0.483
     },
     {
       "id": "male_4000_afa",
@@ -1167,7 +1167,7 @@
       "pair_group": "logatomes_asa_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.45
+      "duration_sec": 0.468
     },
     {
       "id": "male_4000_ata",
@@ -1178,7 +1178,7 @@
       "pair_group": "logatomes_asa_4k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.413
+      "duration_sec": 0.633
     },
     {
       "id": "male_6000_tsa",
@@ -1189,7 +1189,7 @@
       "pair_group": "high_sibilants_6k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.325
+      "duration_sec": 0.524
     },
     {
       "id": "male_6000_sa",
@@ -1200,7 +1200,7 @@
       "pair_group": "high_sibilants_6k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.412
+      "duration_sec": 0.578
     },
     {
       "id": "male_6000_shcha",
@@ -1211,7 +1211,7 @@
       "pair_group": "high_sibilants_6k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.459
+      "duration_sec": 0.578
     },
     {
       "id": "male_6000_si",
@@ -1222,7 +1222,7 @@
       "pair_group": "high_front_6k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.4
+      "duration_sec": 0.662
     },
     {
       "id": "male_6000_shchi",
@@ -1233,7 +1233,7 @@
       "pair_group": "high_front_6k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.438
+      "duration_sec": 0.687
     },
     {
       "id": "male_6000_fi",
@@ -1244,7 +1244,7 @@
       "pair_group": "high_front_6k",
       "test_type": "minimal_pair",
       "lufs": -16.0,
-      "duration_sec": 0.35
+      "duration_sec": 0.637
     },
     {
       "id": "male_6000_asa",
@@ -1255,7 +1255,7 @@
       "pair_group": "high_logatomes_6k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.421
+      "duration_sec": 0.463
     },
     {
       "id": "male_6000_atsa",
@@ -1266,7 +1266,7 @@
       "pair_group": "high_logatomes_6k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.432
+      "duration_sec": 0.499
     },
     {
       "id": "male_6000_ashcha",
@@ -1277,7 +1277,7 @@
       "pair_group": "high_logatomes_6k",
       "test_type": "logatome",
       "lufs": -16.0,
-      "duration_sec": 0.5
+      "duration_sec": 0.51
     },
     {
       "id": "male_preview_01",
@@ -1288,7 +1288,7 @@
       "pair_group": null,
       "test_type": "preview",
       "lufs": -16.0,
-      "duration_sec": 4.234
+      "duration_sec": 4.335
     },
     {
       "id": "male_preview_02",
@@ -1299,7 +1299,7 @@
       "pair_group": null,
       "test_type": "preview",
       "lufs": -16.0,
-      "duration_sec": 4.138
+      "duration_sec": 3.951
     }
   ]
 }

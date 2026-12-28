@@ -76,17 +76,19 @@ class TuningWizardView(qw.QWidget):
 
     def _build_ui(self) -> None:
         root = qw.QVBoxLayout(self)
-        root.setSpacing(10)
+        root.setContentsMargins(24, 18, 24, 22)
+        root.setSpacing(12)
 
         header = qw.QHBoxLayout()
         self.step_label = qw.QLabel("Шаг 1 из 5")
-        self.step_label.setStyleSheet("font-size: 14px; font-weight: bold; color: #cbd5e1;")
+        self.step_label.setStyleSheet("font-size: 14px; font-weight: 600; color: #94a3b8;")
         header.addWidget(self.step_label)
 
         self.bypass_badge = qw.QLabel("Обработка на паузе")
         self.bypass_badge.setStyleSheet(
-            "background-color: #78350f; color: #fef3c7; font-size: 12px; "
-            "font-weight: bold; padding: 3px 10px; border-radius: 10px;"
+            "background-color: rgba(6, 182, 212, 0.14); color: #67e8f9; "
+            "border: 1px solid rgba(34, 211, 238, 0.35); font-size: 12px; "
+            "font-weight: 600; padding: 3px 10px; border-radius: 10px;"
         )
         self.bypass_badge.setVisible(False)
         header.addWidget(self.bypass_badge)

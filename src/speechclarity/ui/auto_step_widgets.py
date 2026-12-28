@@ -18,9 +18,10 @@ from speechclarity.core.auto_tuning import (
 from speechclarity.core.stimuli import StimulusRepository
 from speechclarity.domain.models import SoundEnhancerSettings
 from speechclarity.ui.signal_lamp_widget import SignalLampWidget, audio_duration_ms
+from speechclarity.ui.theme import CYAN, TEAL
 
-_BTN_PRIMARY = "font-size: 18px; font-weight: bold; border-radius: 10px;"
-_BTN_QUIET = "font-size: 14px; color: #cbd5e1;"
+_BTN_PRIMARY = "font-size: 18px; font-weight: 700; border-radius: 12px;"
+_BTN_QUIET = "font-size: 14px;"
 
 
 class ClarityAutoStepWidget(qw.QWidget):
@@ -53,8 +54,8 @@ class ClarityAutoStepWidget(qw.QWidget):
         lamps_row = qw.QHBoxLayout()
         lamps_row.setSpacing(48)
         lamps_row.addStretch(1)
-        self.lamp_a = SignalLampWidget("Вариант A", diameter=60, active_color="#38bdf8")
-        self.lamp_b = SignalLampWidget("Вариант B", diameter=60, active_color="#34d399")
+        self.lamp_a = SignalLampWidget("Вариант A", diameter=60, active_color=CYAN)
+        self.lamp_b = SignalLampWidget("Вариант B", diameter=60, active_color=TEAL)
         lamps_row.addWidget(self.lamp_a)
         lamps_row.addWidget(self.lamp_b)
         lamps_row.addStretch(1)
@@ -76,6 +77,7 @@ class ClarityAutoStepWidget(qw.QWidget):
 
         self.replay_button = qw.QPushButton("Повторить")
         self.replay_button.setMinimumHeight(40)
+        self.replay_button.setProperty("variant", "quiet")
         self.replay_button.setStyleSheet(_BTN_QUIET)
         self.replay_button.clicked.connect(self.play_pair)
         root.addWidget(self.replay_button, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -180,7 +182,7 @@ class DynamicAutoStepWidget(qw.QWidget):
         root.setSpacing(20)
         root.addStretch(1)
 
-        self.signal_lamp = SignalLampWidget("", diameter=64, active_color="#38bdf8")
+        self.signal_lamp = SignalLampWidget("", diameter=64, active_color=CYAN)
         root.addWidget(self.signal_lamp, alignment=Qt.AlignmentFlag.AlignCenter)
 
         btn_row = qw.QHBoxLayout()
@@ -188,9 +190,8 @@ class DynamicAutoStepWidget(qw.QWidget):
         self.too_quiet_button = qw.QPushButton("Тихо / Плохо")
         self.comfortable_button = qw.QPushButton("Хорошо слышно")
         self.too_harsh_button = qw.QPushButton("Резко / Шумно")
-        self.comfortable_button.setStyleSheet(
-            f"{_BTN_PRIMARY} background-color: #15803d; color: #ffffff;"
-        )
+        self.comfortable_button.setProperty("variant", "primary")
+        self.comfortable_button.setStyleSheet(_BTN_PRIMARY)
         self.too_quiet_button.setStyleSheet(_BTN_PRIMARY)
         self.too_harsh_button.setStyleSheet(_BTN_PRIMARY)
         for btn in (self.too_quiet_button, self.comfortable_button, self.too_harsh_button):
@@ -203,6 +204,7 @@ class DynamicAutoStepWidget(qw.QWidget):
 
         self.replay_button = qw.QPushButton("Повторить")
         self.replay_button.setMinimumHeight(40)
+        self.replay_button.setProperty("variant", "quiet")
         self.replay_button.setStyleSheet(_BTN_QUIET)
         self.replay_button.clicked.connect(self.play_current)
         root.addWidget(self.replay_button, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -281,7 +283,7 @@ class VolumeAutoStepWidget(qw.QWidget):
         root.setSpacing(20)
         root.addStretch(1)
 
-        self.signal_lamp = SignalLampWidget("", diameter=64, active_color="#38bdf8")
+        self.signal_lamp = SignalLampWidget("", diameter=64, active_color=CYAN)
         root.addWidget(self.signal_lamp, alignment=Qt.AlignmentFlag.AlignCenter)
 
         btn_row = qw.QHBoxLayout()
@@ -289,9 +291,8 @@ class VolumeAutoStepWidget(qw.QWidget):
         self.quieter_button = qw.QPushButton("Тише")
         self.comfortable_button = qw.QPushButton("Комфортно")
         self.louder_button = qw.QPushButton("Громче")
-        self.comfortable_button.setStyleSheet(
-            f"{_BTN_PRIMARY} background-color: #15803d; color: #ffffff;"
-        )
+        self.comfortable_button.setProperty("variant", "primary")
+        self.comfortable_button.setStyleSheet(_BTN_PRIMARY)
         self.quieter_button.setStyleSheet(_BTN_PRIMARY)
         self.louder_button.setStyleSheet(_BTN_PRIMARY)
         for btn in (self.quieter_button, self.comfortable_button, self.louder_button):
@@ -304,6 +305,7 @@ class VolumeAutoStepWidget(qw.QWidget):
 
         self.replay_button = qw.QPushButton("Повторить")
         self.replay_button.setMinimumHeight(40)
+        self.replay_button.setProperty("variant", "quiet")
         self.replay_button.setStyleSheet(_BTN_QUIET)
         self.replay_button.clicked.connect(self.play_current)
         root.addWidget(self.replay_button, alignment=Qt.AlignmentFlag.AlignCenter)

@@ -379,3 +379,67 @@ def test_live_stream_bypass_passthrough_fake_and_sounddevice(
     created[0].callback(indata, out_active, 2048, None, None)
     assert compute_rms(out_active) > compute_rms(indata) * 1.5
     stream.stop()
+
+
+def test_live_stream_call_trim_metering_bypass_reset_and_fake_injection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from speechclarity.audio.level_ring import BlockFeatures
+
+    fake = FakeLiveStream(SoundEnhancerSettings(enabled=True, volume_db=0.0))
+    fake.set_call_trim_db(4.5)
+    fake.set_metering_enabled(True)
+    assert fake.processor.call_trim_db == pytest.approx(4.5)
+    assert fake.processor.metering_enabled is True
+    assert fake.feature_ring is fake.processor.feature_ring
+
+    cursor = fake.feature_ring.write_index
+    fake.inject_feature(0.01, 0.005, 0.01, 0.2, 0.01)
+    fake.inject_features(
+        BlockFeatures(
+            pre_energy=np.array([0.02, 0.03], dtype=np.float32),
+            speech_band_energy=np.array([0.01, 0.015], dtype=np.float32),
+            post_energy=np.array([0.02, 0.03], dtype=np.float32),
+            post_peak=np.array([0.25, 0.3], dtype=np.float32),
+            dt_sec=np.array([0.01, 0.01], dtype=np.float32),
+        )
+    )
+    batch, _, overrun = fake.feature_ring.read_since(cursor)
+    assert overrun is False
+    assert len(batch) == 3
+
+    fake.set_bypass(True)
+    assert fake.processor.call_trim_db == pytest.approx(0.0)
+    assert fake.processor.metering_enabled is False
+
+    fake_devices = [
+        {
+            "name": "CABLE Output (VB-Audio Virtual Cable)",
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+            "default_samplerate": 48000.0,
+        },
+        {
+            "name": "Walker WBT-83",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+        },
+    ]
+    monkeypatch.setattr(
+        live_module,
+        "sd",
+        SimpleNamespace(
+            query_devices=lambda: fake_devices,
+            Stream=lambda **kw: _FakeSDStream(**kw),
+        ),
+    )
+    real = SoundDeviceLiveStream(SoundEnhancerSettings(enabled=True))
+    real.set_call_trim_db(-3.0)
+    real.set_metering_enabled(True)
+    assert real.processor.call_trim_db == pytest.approx(-3.0)
+    assert real.processor.metering_enabled is True
+    real.set_bypass(True)
+    assert real.processor.call_trim_db == pytest.approx(0.0)
+    assert real.processor.metering_enabled is False
+

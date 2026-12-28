@@ -31,8 +31,8 @@ class _LampCircle(qw.QWidget):
         self,
         *,
         diameter: int = 56,
-        active_color: str = "#38bdf8",
-        idle_color: str = "#27272a",
+        active_color: str = "#22d3ee",
+        idle_color: str = "#1e293b",
         parent: qw.QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -44,6 +44,10 @@ class _LampCircle(qw.QWidget):
         self._phase = 0.0
         size = self._diameter + 2 * self._halo_margin
         self.setFixedSize(size, size)
+
+    def set_active_color(self, color: str) -> None:
+        self._active_color = QColor(color)
+        self.update()
 
     def set_state(self, *, lit: bool, phase: float) -> None:
         self._lit = lit
@@ -79,10 +83,10 @@ class _LampCircle(qw.QWidget):
                 int(round(2 * halo_r)),
             )
             core = QColor(self._active_color).lighter(int(108 + 16 * pulse))
-            border = QColor("#e0f2fe")
+            border = QColor("#cffafe")
         else:
             core = self._idle_color
-            border = QColor("#52525b")
+            border = QColor("#334155")
 
         painter.setBrush(core)
         painter.setPen(border)
@@ -103,8 +107,8 @@ class SignalLampWidget(qw.QWidget):
         label: str = "",
         *,
         diameter: int = 56,
-        active_color: str = "#38bdf8",
-        idle_color: str = "#27272a",
+        active_color: str = "#22d3ee",
+        idle_color: str = "#1e293b",
         parent: qw.QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -141,6 +145,10 @@ class SignalLampWidget(qw.QWidget):
 
     def label(self) -> str:
         return self.caption_label.text()
+
+    def set_active_color(self, color: str) -> None:
+        """Update the glowing color used when the lamp is lit."""
+        self._circle.set_active_color(color)
 
     def set_label(self, text: str) -> None:
         clean = text.strip()

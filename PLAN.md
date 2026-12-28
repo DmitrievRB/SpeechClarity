@@ -59,3 +59,10 @@
 
 - [x] **Этап 14:** Чистый эталон тестирования и движки автоподбора — режим `bypass` (1-в-1 pass-through без обработки) в `LiveAudioStream`, чистая речь без розового шума по умолчанию на Шаге 2 (`SpeechTuningConfig.pink_noise_snr_db = None`), pure-Python движки автоподбора `ClarityABSession`, `DynamicBoostSession`, `VolumeComfortSession` (`core/auto_tuning.py`) и автотесты.
 - [x] **Этап 15:** Минималистичный UI авто-теста (индикатор-лампочка `SignalLampWidget`, экраны Шагов 1–5 без ползунков и таблиц, финал «Было / Стало» + «Применить и включить», автоматический bypass `LiveAudioStream` и сброс параметров в 0 при старте теста), обновление `tests/test_ui/`, `--smoke`, `README.md` и пересборка `dist/SpeechClarity/SpeechClarity.exe`.
+
+## SpeechClarity v2.3 — Авторегулировка громкости звонка
+
+Подробное утверждённое ТЗ вынесено в отдельный компактный файл [call_auto_level_tz.md](call_auto_level_tz.md) (для экономии контекста читайте только секцию текущего этапа).
+
+- [x] **Этап 16:** DSP, кольцевой буфер, контракты и pure-Python движок авторегулировки звонка (без Qt/Win32): `audio/level_ring.py`, аддитивные правки `dsp/enhancer.py` (`call_trim_db` + 30-мс рампа + двухточечный metering pre/post WDRC при `metering_enabled=True`) и `audio/live_stream.py`, `domain/call_level.py`, `core/speech_level_meter.py`, `core/call_reference.py` (`_prepare_stereo(-6 дБ)`), `core/call_auto_level.py` (2-ступенчатая подстройка, ограничители, адаптивный `bias_db`) и unit-тесты.
+- [x] **Этап 17:** Глобальный хоткей, оверлей, интеграция UI/трей, `--smoke` и `.exe`: `ui/hotkey.py` (`GlobalHotkeyManager`, `Left Alt + ~/ё` / скан-код `0x29`, запасные `Ctrl+Alt+ё` / `Pause`, безопасный no-op вне Windows и в `--smoke`/тестах), `ui/call_overlay.py` (`CallAutoLevelOverlay` в Cyan-теме без перехвата фокуса, автосворачивание в «таблетку» через `5 с` в `locked`), `ui/call_mode_controller.py`, минимальные правки `ui/main.py` и `ui/details_view.py`, UI-тесты (`test_call_overlay.py`, `test_call_mode_controller.py`), расширение `run_smoke_cycle()` (`--smoke`), `README.md`, `tools/build_exe.ps1 -RunSmoke`. *(См. секцию «Этап 17» в `call_auto_level_tz.md`.)*

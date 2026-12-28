@@ -15,6 +15,7 @@ from speechclarity.core.speech_tuning_session import (
 from speechclarity.core.stimuli import StimulusRepository
 from speechclarity.domain.models import EarChannel, EarSide, SoundEnhancerSettings
 from speechclarity.ui.signal_lamp_widget import SignalLampWidget, audio_duration_ms
+from speechclarity.ui.theme import CYAN, TEAL
 
 _EAR_LABELS: dict[EarChannel, str] = {
     "left": "Левое ухо",
@@ -51,12 +52,12 @@ class SpeechTuningStepWidget(qw.QWidget):
         root.setSpacing(18)
         root.addStretch(1)
 
-        self.signal_lamp = SignalLampWidget("", diameter=64, active_color="#38bdf8")
+        self.signal_lamp = SignalLampWidget("", diameter=64, active_color=CYAN)
         root.addWidget(self.signal_lamp, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.ear_label = qw.QLabel("Левое ухо")
         self.ear_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.ear_label.setStyleSheet("font-size: 22px; font-weight: bold;")
+        self.ear_label.setStyleSheet(f"font-size: 22px; font-weight: 700; color: {CYAN};")
         root.addWidget(self.ear_label)
 
         grid = qw.QGridLayout()
@@ -65,7 +66,7 @@ class SpeechTuningStepWidget(qw.QWidget):
         for idx in range(4):
             btn = qw.QPushButton("")
             btn.setMinimumHeight(68)
-            btn.setStyleSheet("font-size: 19px; font-weight: bold; border-radius: 10px;")
+            btn.setStyleSheet("font-size: 19px; font-weight: 700; border-radius: 12px;")
             btn.clicked.connect(lambda _checked=False, i=idx: self._on_choice_clicked(i))
             grid.addWidget(btn, idx // 2, idx % 2)
             self.choice_buttons.append(btn)
@@ -73,7 +74,8 @@ class SpeechTuningStepWidget(qw.QWidget):
 
         self.unheard_button = qw.QPushButton("Не разобрал")
         self.unheard_button.setMinimumHeight(40)
-        self.unheard_button.setStyleSheet("font-size: 14px; color: #cbd5e1;")
+        self.unheard_button.setProperty("variant", "quiet")
+        self.unheard_button.setStyleSheet("font-size: 14px;")
         self.unheard_button.clicked.connect(lambda: self.submit_response(""))
         root.addWidget(self.unheard_button, alignment=Qt.AlignmentFlag.AlignCenter)
         root.addStretch(1)
@@ -154,7 +156,10 @@ class SpeechTuningStepWidget(qw.QWidget):
             self.submit_response(self._choice_values[index])
 
     def _render_prompt(self, prompt: SpeechTuningPrompt, *, played: bool) -> None:
+        ear_color = TEAL if prompt.ear == "right" else CYAN
         self.ear_label.setText(_EAR_LABELS[prompt.ear])
+        self.ear_label.setStyleSheet(f"font-size: 22px; font-weight: 700; color: {ear_color};")
+        self.signal_lamp.set_active_color(ear_color)
         for idx, btn in enumerate(self.choice_buttons):
             if idx < len(prompt.choices):
                 text = prompt.choices[idx]

@@ -11,6 +11,7 @@ from speechclarity.core.tone_session import TonePrompt, ToneSweepConfig, ToneSwe
 from speechclarity.domain.models import EarChannel, SessionSettings
 from speechclarity.ui.signal_lamp_widget import SignalLampWidget, audio_duration_ms
 from speechclarity.ui.texts import TONE_TEST_HINT
+from speechclarity.ui.theme import CYAN, TEAL
 
 _EAR_LABELS: dict[EarChannel, str] = {
     "left": "Левое ухо",
@@ -54,7 +55,7 @@ class TestView(qw.QWidget):
         root = qw.QVBoxLayout(self)
         root.setSpacing(14)
 
-        self.signal_lamp = SignalLampWidget("", diameter=64, active_color="#38bdf8")
+        self.signal_lamp = SignalLampWidget("", diameter=64, active_color=CYAN)
         self.signal_lamp.setVisible(self.minimal)
         if self.minimal:
             root.addStretch(1)
@@ -106,13 +107,16 @@ class TestView(qw.QWidget):
             "Не слышу" if self.minimal else "Не слышу (сделать громче)"
         )
         self.not_heard_button.setMinimumHeight(76)
-        self.not_heard_button.setStyleSheet("font-size: 17px; font-weight: bold;")
+        self.not_heard_button.setStyleSheet(
+            "font-size: 17px; font-weight: 700; border-radius: 12px;"
+        )
         self.not_heard_button.clicked.connect(lambda: self.submit_response(False))
 
         self.heard_button = qw.QPushButton("Слышу" if self.minimal else "Слышу!")
         self.heard_button.setMinimumHeight(76)
+        self.heard_button.setProperty("variant", "primary")
         self.heard_button.setStyleSheet(
-            "font-size: 18px; font-weight: bold; background-color: #15803d; color: #ffffff;"
+            "font-size: 18px; font-weight: 700; border-radius: 12px;"
         )
         self.heard_button.clicked.connect(lambda: self.submit_response(True))
 
@@ -215,6 +219,11 @@ class TestView(qw.QWidget):
         assert self.tone_session is not None
         if self.minimal:
             self.progress_label.setText(_EAR_LABELS[prompt.ear])
+            ear_color = TEAL if prompt.ear == "right" else CYAN
+            self.signal_lamp.set_active_color(ear_color)
+            self.progress_label.setStyleSheet(
+                f"font-size: 22px; font-weight: 700; color: {ear_color};"
+            )
             if played:
                 self.signal_lamp.pulse_for(audio_duration_ms(prompt.audio, prompt.sample_rate_hz))
             else:

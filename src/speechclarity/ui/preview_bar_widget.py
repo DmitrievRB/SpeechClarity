@@ -1,4 +1,4 @@
-"""Compact Before/After preview player bar for SoundControlView."""
+"""Compact Before/After preview player card for DetailsView."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ from speechclarity.config import SAMPLE_RATE_HZ
 from speechclarity.core.stimuli import StimulusRepository
 from speechclarity.domain.models import SoundEnhancerSettings
 from speechclarity.ui.audio_helpers import list_preview_stimuli, render_enhancer_preview
+from speechclarity.ui.theme import CYAN, TEXT_MUTED
 
 
-class PreviewBarWidget(qw.QGroupBox):
+class PreviewBarWidget(qw.QFrame):
     """Balanced male/female phrase selector with Before/After audition buttons."""
 
     def __init__(
@@ -24,7 +25,8 @@ class PreviewBarWidget(qw.QGroupBox):
         settings_provider: Callable[[], SoundEnhancerSettings],
         parent: qw.QWidget | None = None,
     ) -> None:
-        super().__init__("Прослушивание «До / После»", parent)
+        super().__init__(parent)
+        self.setProperty("card", True)
         self.repository = repository
         self.audio_backend = audio_backend
         self._settings_provider = settings_provider
@@ -32,8 +34,26 @@ class PreviewBarWidget(qw.QGroupBox):
         self.last_rendered_audio: np.ndarray | None = None
 
         layout = qw.QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+
+        head = qw.QHBoxLayout()
+        title = qw.QLabel("ПРОСЛУШИВАНИЕ «ДО / ПОСЛЕ»")
+        title.setStyleSheet(
+            f"color: {CYAN}; font-size: 12px; font-weight: 700; letter-spacing: 1px;"
+        )
+        head.addWidget(title)
+        head.addStretch(1)
+        self.status_label = qw.QLabel("Остановлено")
+        self.status_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
+        head.addWidget(self.status_label)
+        layout.addLayout(head)
+
         self.preview_combo = qw.QComboBox()
         layout.addWidget(self.preview_combo)
+
+        controls = qw.QHBoxLayout()
+        controls.setSpacing(10)
 
         radios = qw.QHBoxLayout()
         self.before_radio = qw.QRadioButton("До")
@@ -42,21 +62,17 @@ class PreviewBarWidget(qw.QGroupBox):
         self.before_radio.toggled.connect(self._on_mode_toggled)
         radios.addWidget(self.before_radio)
         radios.addWidget(self.after_radio)
-        radios.addStretch(1)
-        layout.addLayout(radios)
+        controls.addLayout(radios)
+        controls.addStretch(1)
 
-        btns = qw.QHBoxLayout()
-        self.play_button = qw.QPushButton("Воспроизвести")
-        self.stop_button = qw.QPushButton("Стоп")
+        self.play_button = qw.QPushButton("▶ Слушать")
+        self.play_button.setProperty("variant", "primary")
+        self.stop_button = qw.QPushButton("■ Стоп")
         self.play_button.clicked.connect(lambda: self.play(blocking=False))
         self.stop_button.clicked.connect(self.stop)
-        btns.addWidget(self.play_button, 1)
-        btns.addWidget(self.stop_button)
-        layout.addLayout(btns)
-
-        self.status_label = qw.QLabel("Выберите фразу для сравнения.")
-        self.status_label.setStyleSheet("color: #a1a1aa; font-size: 11px;")
-        layout.addWidget(self.status_label)
+        controls.addWidget(self.play_button)
+        controls.addWidget(self.stop_button)
+        layout.addLayout(controls)
 
         self.set_repository(repository)
 
@@ -91,14 +107,16 @@ class PreviewBarWidget(qw.QGroupBox):
         self.last_rendered_audio = rendered
         self.audio_backend.play(rendered, sample_rate_hz=sr, blocking=blocking)
         self._preview_active = not blocking
-        mode = "После (с профилем)" if corrected else "До (без коррекции)"
-        self.status_label.setText(f"Воспроизведение: {mode}")
+        mode = "После" if corrected else "До"
+        self.status_label.setText(f"Играет: {mode}")
+        self.status_label.setStyleSheet(f"color: {CYAN}; font-size: 12px; font-weight: 600;")
         return True
 
     def stop(self) -> None:
         self._preview_active = False
         self.audio_backend.stop()
-        self.status_label.setText("Воспроизведение остановлено.")
+        self.status_label.setText("Остановлено")
+        self.status_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
 
     def refresh_if_active(self) -> None:
         if self._preview_active and self.after_radio.isChecked():
