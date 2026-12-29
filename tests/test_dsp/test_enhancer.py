@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 
 import numpy as np
 import pytest
@@ -295,4 +296,75 @@ def test_metering_disabled_skips_ring_and_enabled_calibrates_pre_post_sines() ->
     ring_batch, _, _ = proc.feature_ring.read_since(cursor)
     ratio_425 = float(ring_batch.speech_band_energy[-1]) / float(ring_batch.pre_energy[-1])
     assert ratio_425 < 0.03
+
+
+def test_enhancer_processor_concurrent_updates_are_thread_safe() -> None:
+    proc = EnhancerProcessor(
+        settings=SoundEnhancerSettings(enabled=True, volume_db=0.0),
+        sample_rate_hz=SAMPLE_RATE_HZ,
+    )
+    chunk = np.column_stack((_sine(1000.0, 0.01, amp=0.35), _sine(1500.0, 0.01, amp=0.35)))
+    errors: list[BaseException] = []
+    stop_event = threading.Event()
+
+    def _audio_worker() -> None:
+        try:
+            for _ in range(150):
+                out = proc.process(chunk)
+                assert np.all(np.isfinite(out))
+                assert float(np.max(np.abs(out))) <= 1.0
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            stop_event.set()
+
+    def _trim_worker() -> None:
+        try:
+            idx = 0
+            while not stop_event.is_set() and idx < 200:
+                proc.set_call_trim_db(float((idx % 13) - 6))
+                _ = proc.call_trim_db
+                idx += 1
+        except BaseException as exc:
+            errors.append(exc)
+
+    def _metering_worker() -> None:
+        try:
+            idx = 0
+            while not stop_event.is_set() and idx < 200:
+                proc.set_metering_enabled(idx % 2 == 0)
+                _ = proc.metering_enabled
+                idx += 1
+        except BaseException as exc:
+            errors.append(exc)
+
+    def _settings_worker() -> None:
+        try:
+            idx = 0
+            while not stop_event.is_set() and idx < 100:
+                proc.update_settings(
+                    SoundEnhancerSettings(
+                        enabled=(idx % 5 != 0),
+                        clarity=float(idx % 10),
+                        dynamic_boost=float(idx % 8),
+                        volume_db=float((idx % 9) - 4),
+                    )
+                )
+                idx += 1
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=_audio_worker),
+        threading.Thread(target=_trim_worker),
+        threading.Thread(target=_metering_worker),
+        threading.Thread(target=_settings_worker),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+
+    assert errors == []
 

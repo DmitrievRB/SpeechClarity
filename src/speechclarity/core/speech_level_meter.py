@@ -12,8 +12,9 @@ from speechclarity.audio.level_ring import BlockFeatures
 
 _ENERGY_FLOOR = 1e-12
 _NOISE_INIT_DB = -70.0
-_NOISE_WINDOW_SEC = 3.0
+_NOISE_WINDOW_SEC = 10.0
 _NOISE_SMOOTH_TAU_SEC = 0.4
+_INITIAL_NOISE_CALIB_SEC = 1.5
 _ABS_ACTIVE_FLOOR_DB = -55.0
 _SNR_GATE_DB = 10.0
 _MIN_SPEECH_BAND_RATIO = 0.06
@@ -132,11 +133,18 @@ class SpeechLevelMeter:
             pre_db = _energy_to_db(pre_e)
             post_db = _energy_to_db(post_e)
             self._wall_sec += dt
-            self._update_noise_floor(pre_db, post_db, dt)
 
             band_ratio = band_e / max(pre_e, _ENERGY_FLOOR)
             threshold_db = max(self._pre_noise_db + _SNR_GATE_DB, _ABS_ACTIVE_FLOOR_DB)
             raw_active = (pre_db > threshold_db) and (band_ratio >= _MIN_SPEECH_BAND_RATIO)
+
+            # Update noise floor only on non-speech, below-floor frames, or initial startup.
+            if (
+                not raw_active
+                or pre_db <= self._pre_noise_db
+                or (self._active_sec == 0.0 and self._wall_sec <= _INITIAL_NOISE_CALIB_SEC)
+            ):
+                self._update_noise_floor(pre_db, post_db, dt)
 
             if raw_active:
                 is_active = True

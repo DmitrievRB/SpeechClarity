@@ -25,6 +25,7 @@ from speechclarity.core.call_auto_level import (
     LimitReason,
     TrimUpdate,
 )
+from speechclarity.core.call_logger import CALL_LOGS_SUBDIR, CallDiagnosticLogger
 from speechclarity.core.call_reference import (
     DEFAULT_FALLBACK_REF_PRE_DB,
     compute_enhancer_fingerprint,
@@ -48,7 +49,9 @@ __all__ = [
     "AXPrompt",
     "AXSession",
     "BUILTIN_LISTENER_PROFILES",
+    "CALL_LOGS_SUBDIR",
     "CallAutoLevelSession",
+    "CallDiagnosticLogger",
     "CallPhase",
     "CallSummary",
     "ClarityABPrompt",

@@ -138,3 +138,44 @@ def test_trimmed_mean_rejects_short_click_spikes() -> None:
     spiky_level = meter_spiky.snapshot().active_level_db
     assert spiky_level is not None
     assert abs(spiky_level - clean_level) < 0.5
+
+
+def test_continuous_speech_does_not_pollute_noise_floor() -> None:
+    meter = SpeechLevelMeter()
+    dt = 0.05
+    # 3 s of quiet line pauses at -68 dB.
+    n_quiet = 60
+    q_e = 10.0 ** (-68.0 / 10.0)
+    quiet = BlockFeatures(
+        pre_energy=np.full(n_quiet, q_e, dtype=np.float32),
+        speech_band_energy=np.full(n_quiet, q_e * 0.5, dtype=np.float32),
+        post_energy=np.full(n_quiet, q_e, dtype=np.float32),
+        post_peak=np.full(n_quiet, math.sqrt(q_e * 2.0), dtype=np.float32),
+        dt_sec=np.full(n_quiet, dt, dtype=np.float32),
+    )
+    meter.push(quiet)
+    # 5 s of continuous speech at -20 dB without pauses.
+    n_sp = 100
+    s_e = 10.0 ** (-20.0 / 10.0)
+    speech = BlockFeatures(
+        pre_energy=np.full(n_sp, s_e, dtype=np.float32),
+        speech_band_energy=np.full(n_sp, s_e * 0.65, dtype=np.float32),
+        post_energy=np.full(n_sp, s_e, dtype=np.float32),
+        post_peak=np.full(n_sp, math.sqrt(s_e * 2.0), dtype=np.float32),
+        dt_sec=np.full(n_sp, dt, dtype=np.float32),
+    )
+    snap = meter.push(speech)
+    assert snap.post_noise_db <= -60.0
+
+
+@pytest.mark.parametrize("carrier_hz", [350.0, 600.0])
+def test_low_frequency_male_speech_detected_by_widened_band(carrier_hz: float) -> None:
+    dur = 5.0
+    t = np.arange(int(dur * SAMPLE_RATE_HZ), dtype=np.float64) / SAMPLE_RATE_HZ
+    env = 0.5 + 0.5 * np.sin(2.0 * math.pi * 4.0 * t)
+    wave = 0.2 * env * np.sin(2.0 * math.pi * carrier_hz * t)
+
+    meter, _ = _meter_waveform(wave)
+    snap = meter.snapshot()
+    assert snap.active_sec >= 3.5
+    assert snap.active_level_db is not None

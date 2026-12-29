@@ -110,14 +110,41 @@ def test_quiet_and_loud_caller_converge_with_provisional_70_to_100_percent() -> 
 
 
 def test_timeout_low_confidence_does_not_apply_correction() -> None:
-    session = CallAutoLevelSession(CallAutoLevelProfile(), ref_pre_db=-22.0)
+    profile = CallAutoLevelProfile(max_wait_for_speech_sec=12.0)
+    session = CallAutoLevelSession(profile, ref_pre_db=-22.0)
     session.start_call(base_volume_db=0.0)
-    silence = _speech_batch(10.2, active_db=-80.0, noise_db=-80.0)
-    upd = _run_stepwise(session, silence)
+    # After 10.2 s of silence, still waiting patiently for speech.
+    upd_wait = _run_stepwise(session, _speech_batch(10.2, active_db=-80.0, noise_db=-80.0))
+    assert upd_wait is not None
+    assert upd_wait.phase == "listening"
+    assert upd_wait.target_trim_db == 0.0
+
+    # Only after max_wait_for_speech_sec does it lock with unrecognized message.
+    upd = _run_stepwise(session, _speech_batch(2.3, active_db=-80.0, noise_db=-80.0))
     assert upd is not None
     assert upd.phase == "locked"
     assert upd.target_trim_db == 0.0
     assert upd.message_key == "unrecognized"
+
+
+def test_long_ringing_then_quiet_speech_still_auto_levels() -> None:
+    session = CallAutoLevelSession(CallAutoLevelProfile(), ref_pre_db=-22.0)
+    session.start_call(base_volume_db=0.0)
+    # 15 s of silence/ringing before the caller answers.
+    upd_wait = _run_stepwise(session, _speech_batch(15.0, active_db=-80.0, noise_db=-80.0))
+    assert upd_wait is not None
+    assert upd_wait.phase == "listening"
+
+    # Quiet caller starts speaking after 15 s -> provisional -> locked with boost.
+    upd_prov = _run_stepwise(session, _speech_batch(2.5, active_db=-30.0, noise_db=-68.0))
+    assert upd_prov is not None
+    assert upd_prov.phase == "provisional"
+    assert upd_prov.target_trim_db > 0.0
+
+    upd_lock = _run_stepwise(session, _speech_batch(6.0, active_db=-30.0, noise_db=-68.0))
+    assert upd_lock is not None
+    assert upd_lock.phase == "locked"
+    assert upd_lock.target_trim_db > 4.0
 
 
 def test_user_adjust_locks_immediately_and_remeasure_keeps_current_level() -> None:
@@ -238,7 +265,7 @@ def test_profile_json_roundtrip_and_corrupt_file_fallback(tmp_path: Path) -> Non
     assert restored.bias_db == -2.5
     assert restored.learned_calls == 4
     assert restored.overlay_pos == (100, 200)
-    assert restored.hotkey.label == "Left Alt + ~/ё"
+    assert restored.hotkey.label == "Win + ~/ё"
 
     target.write_text("{broken json", encoding="utf-8")
     fallback, loaded, warning = load_call_level_profile(target)

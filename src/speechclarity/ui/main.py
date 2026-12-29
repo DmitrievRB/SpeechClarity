@@ -6,8 +6,17 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QCloseEvent, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QDesktopServices,
+    QFont,
+    QIcon,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
@@ -197,6 +206,10 @@ class MainWindow(QMainWindow):
             self.call_controller.reset_learning
         )
         self.details_view.call_hotkey_changed.connect(self._on_call_hotkey_changed)
+        self.details_view.call_logging_toggled.connect(
+            self.call_controller.set_diagnostics_logging_enabled
+        )
+        self.details_view.open_call_logs_requested.connect(self._open_call_logs_dir)
         self.call_controller.enable_processing_requested.connect(
             self._enable_processing_from_overlay
         )
@@ -226,7 +239,7 @@ class MainWindow(QMainWindow):
 
         call_action = QAction(f"Звонок ({self.call_controller.hotkey_label})", self)
         call_action.setCheckable(True)
-        call_action.triggered.connect(self.call_controller.toggle_call)
+        call_action.triggered.connect(lambda: self.call_controller.toggle_call(source="tray"))
         menu.addAction(call_action)
 
         autostart_action = QAction("Запускать с Windows (в трее)", self)
@@ -305,7 +318,13 @@ class MainWindow(QMainWindow):
             self.call_controller.hotkey_label,
             self.call_controller.learning_status_text(),
             can_reset=(prof.learned_calls > 0 or bool(prof.history) or prof.bias_db != 0.0),
+            logging_enabled=prof.diagnostics_logging_enabled,
         )
+
+    def _open_call_logs_dir(self) -> None:
+        logs_dir = self.call_controller.logs_dir
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(logs_dir)))
 
     def _on_call_hotkey_changed(self, label: str) -> None:
         self.call_controller.set_hotkey_preset(label)
@@ -343,7 +362,7 @@ class MainWindow(QMainWindow):
         self._set_active_step(2)
 
     def open_tuning_wizard(self) -> None:
-        self.call_controller.end_call(immediate=True)
+        self.call_controller.end_call(immediate=True, reason="wizard_opened")
         current = self.stack.currentIndex()
         if current in (0, 2, 4):
             self._return_step_index = current
@@ -377,9 +396,10 @@ class MainWindow(QMainWindow):
         was_enabled = self.active_enhancer_settings.enabled
         self.active_enhancer_settings = settings
         if was_enabled and not settings.enabled and self.call_controller.is_active:
-            self.call_controller.end_call(immediate=True)
+            self.call_controller.end_call(immediate=True, reason="processing_disabled")
         else:
             self.call_controller.refresh_processing_state()
+        self.call_controller.schedule_reference_refresh()
         self._sync_details_view()
         self.details_view.refresh_preview_if_active()
         self._sync_tray_state()
@@ -562,6 +582,7 @@ def run_smoke_cycle(
 
     # Exercise CallModeController overlay/metering lifecycle without altering active_enhancer.json.
     before_bytes = enhancer_path.read_bytes()
+    window.call_controller.logger.set_enabled(False)
     window.call_controller.start_call()
     if not window.call_controller.is_active or window.call_controller.overlay.isHidden():
         raise RuntimeError("CallModeController failed to activate overlay during smoke cycle")

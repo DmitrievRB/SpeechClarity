@@ -142,6 +142,7 @@ class CallAutoLevelSession:
         self._limit_reason: LimitReason = None
         self._user_adjusted = False
         self._unrecognized = False
+        self._speech_started_wall_sec: float | None = None
 
     @property
     def phase(self) -> CallPhase:
@@ -199,6 +200,7 @@ class CallAutoLevelSession:
         self._limit_reason = None
         self._user_adjusted = False
         self._unrecognized = False
+        self._speech_started_wall_sec = None
         return self._make_update(self._meter.snapshot())
 
     def push_frames(self, frames: BlockFeatures) -> TrimUpdate:
@@ -219,6 +221,9 @@ class CallAutoLevelSession:
 
     def _evaluate_active_phase(self, snap: MeterSnapshot) -> None:
         prof = self.profile
+        if self._speech_started_wall_sec is None and snap.active_sec > 0.0:
+            self._speech_started_wall_sec = snap.wall_sec
+
         if (
             snap.active_sec >= prof.lock_active_sec
             and snap.active_level_db is not None
@@ -240,7 +245,19 @@ class CallAutoLevelSession:
             self._phase = "locked"
             return
 
-        if snap.wall_sec >= prof.max_wall_sec:
+        if self._speech_started_wall_sec is None:
+            # Wait patiently during ringing or silence until speech begins.
+            if snap.wall_sec >= prof.max_wait_for_speech_sec:
+                self._auto_reference_trim = None
+                self._locked_active_level_db = None
+                self._desired_trim_db = 0.0
+                self._limit_reason = None
+                self._unrecognized = True
+                self._phase = "locked"
+            return
+
+        speech_elapsed = snap.wall_sec - self._speech_started_wall_sec
+        if speech_elapsed >= prof.max_wall_sec:
             if (
                 snap.active_sec >= prof.provisional_active_sec
                 and snap.confidence >= _MIN_CONFIDENCE
@@ -316,6 +333,7 @@ class CallAutoLevelSession:
         self._limit_reason = None
         self._user_adjusted = False
         self._unrecognized = False
+        self._speech_started_wall_sec = None
         return self._make_update(self._meter.snapshot())
 
     def end_call(self) -> CallSummary:
@@ -369,6 +387,7 @@ class CallAutoLevelSession:
         self._limit_reason = None
         self._user_adjusted = False
         self._unrecognized = False
+        self._speech_started_wall_sec = None
 
         return CallSummary(
             active_sec=snap.active_sec,

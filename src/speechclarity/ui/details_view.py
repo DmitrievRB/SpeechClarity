@@ -25,6 +25,8 @@ class DetailsView(qw.QWidget):
     reset_requested = Signal()
     reset_call_learning_requested = Signal()
     call_hotkey_changed = Signal(str)
+    call_logging_toggled = Signal(bool)
+    open_call_logs_requested = Signal()
 
     def __init__(
         self,
@@ -147,6 +149,18 @@ class DetailsView(qw.QWidget):
         self.reset_call_learning_button.clicked.connect(self.reset_call_learning_requested.emit)
         learn_row.addWidget(self.reset_call_learning_button)
         call_layout.addLayout(learn_row)
+
+        log_row = qw.QHBoxLayout()
+        self.call_logging_checkbox = qw.QCheckBox("Записывать диагностический лог звонков")
+        self.call_logging_checkbox.setChecked(True)
+        self.call_logging_checkbox.toggled.connect(self.call_logging_toggled.emit)
+        log_row.addWidget(self.call_logging_checkbox, 1)
+
+        self.open_call_logs_button = qw.QPushButton("Папка логов")
+        self.open_call_logs_button.setProperty("variant", "quiet")
+        self.open_call_logs_button.clicked.connect(self.open_call_logs_requested.emit)
+        log_row.addWidget(self.open_call_logs_button)
+        call_layout.addLayout(log_row)
         root.addWidget(call_card)
 
         sys_card = qw.QFrame()
@@ -192,7 +206,12 @@ class DetailsView(qw.QWidget):
         self.autostart_checkbox.blockSignals(False)
 
     def set_call_level_status(
-        self, hotkey_label: str, learning_text: str, *, can_reset: bool = True
+        self,
+        hotkey_label: str,
+        learning_text: str,
+        *,
+        can_reset: bool = True,
+        logging_enabled: bool | None = None,
     ) -> None:
         idx = self.call_hotkey_combo.findText(hotkey_label)
         if idx >= 0:
@@ -206,6 +225,10 @@ class DetailsView(qw.QWidget):
             self.call_hotkey_label.setVisible(True)
         self.call_learning_status_label.setText(learning_text)
         self.reset_call_learning_button.setEnabled(bool(can_reset))
+        if logging_enabled is not None:
+            self.call_logging_checkbox.blockSignals(True)
+            self.call_logging_checkbox.setChecked(bool(logging_enabled))
+            self.call_logging_checkbox.blockSignals(False)
 
     def stop_preview(self) -> None:
         self.preview_bar.stop()

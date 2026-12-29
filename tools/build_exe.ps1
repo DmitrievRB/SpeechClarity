@@ -23,12 +23,21 @@ if (-not (Test-Path $ManifestPath)) {
     throw "Dataset manifest not found at $ManifestPath. Generate dataset first via tools\generate_dataset.py"
 }
 
-$ActiveEnhancerPath = Join-Path $DistDir "results\active_enhancer.json"
-$BackupEnhancerPath = Join-Path $env:TEMP "speechclarity_active_enhancer_backup.json"
-$HadActiveEnhancer = $false
-if (Test-Path $ActiveEnhancerPath) {
-    Copy-Item -Path $ActiveEnhancerPath -Destination $BackupEnhancerPath -Force
-    $HadActiveEnhancer = $true
+$ResultsDir = Join-Path $DistDir "results"
+$BackupDir = Join-Path $env:TEMP "speechclarity_results_backup_$PID"
+$PreservedItems = @("active_enhancer.json", "call_auto_level.json", "call_logs")
+$HasBackup = $false
+if (Test-Path $ResultsDir) {
+    foreach ($item in $PreservedItems) {
+        $srcItem = Join-Path $ResultsDir $item
+        if (Test-Path $srcItem) {
+            if (-not $HasBackup) {
+                New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
+                $HasBackup = $true
+            }
+            Copy-Item -Path $srcItem -Destination (Join-Path $BackupDir $item) -Recurse -Force
+        }
+    }
 }
 
 Push-Location $ProjectRoot
@@ -68,12 +77,21 @@ try {
     }
 }
 finally {
-    if ($HadActiveEnhancer -and (Test-Path $BackupEnhancerPath)) {
+    if ($HasBackup -and (Test-Path $BackupDir)) {
         $RestoreDir = Join-Path $DistDir "results"
         New-Item -ItemType Directory -Force -Path $RestoreDir | Out-Null
-        Copy-Item -Path $BackupEnhancerPath -Destination (Join-Path $RestoreDir "active_enhancer.json") -Force
-        Remove-Item -Path $BackupEnhancerPath -Force
-        Write-Host "Restored saved active_enhancer.json"
+        foreach ($item in $PreservedItems) {
+            $bakItem = Join-Path $BackupDir $item
+            if (Test-Path $bakItem) {
+                $dstItem = Join-Path $RestoreDir $item
+                if (Test-Path $dstItem) {
+                    Remove-Item -Path $dstItem -Recurse -Force
+                }
+                Copy-Item -Path $bakItem -Destination $dstItem -Recurse -Force
+                Write-Host "Restored saved $item"
+            }
+        }
+        Remove-Item -Path $BackupDir -Recurse -Force
     }
     Pop-Location
 }

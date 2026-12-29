@@ -240,6 +240,12 @@ class CallAutoLevelOverlay(qw.QWidget):
         self.set_processing_enabled(processing_enabled)
 
         status_txt, color = _PHASE_STATUS.get(update.phase, ("Активно", CYAN))
+        if (
+            update.phase == "listening"
+            and update.active_sec <= 0.0
+            and update.message_key is None
+        ):
+            status_txt = "Жду голос собеседника..."
         if update.message_key == "unrecognized":
             status_txt, color = "Речь не распознана — подправьте вручную", DANGER
         if not processing_enabled:

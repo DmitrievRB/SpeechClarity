@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from speechclarity.audio.live_stream import LiveAudioStream
 from speechclarity.config import RESULTS_DIR
 from speechclarity.core.call_auto_level import CallAutoLevelSession, CallSummary, TrimUpdate
+from speechclarity.core.call_logger import CALL_LOGS_SUBDIR, CallDiagnosticLogger
 from speechclarity.core.call_reference import (
     DEFAULT_FALLBACK_REF_PRE_DB,
     compute_enhancer_fingerprint,
@@ -24,7 +25,7 @@ from speechclarity.domain.call_level import (
 )
 from speechclarity.domain.models import SoundEnhancerSettings
 from speechclarity.ui.call_overlay import CallAutoLevelOverlay
-from speechclarity.ui.hotkey import DEFAULT_CALL_HOTKEY, HOTKEY_PRESETS, GlobalHotkeyManager
+from speechclarity.ui.hotkey import HOTKEY_PRESETS, GlobalHotkeyManager
 
 POLL_INTERVAL_MS = 50
 RETURN_RAMP_DURATION_MS = 350
@@ -76,17 +77,17 @@ class CallModeController(QObject):
         self._ramp_start_trim = 0.0
         self._ramp_total_steps = 0
         self._pending_fingerprint: str | None = None
+        self._last_processing_enabled: bool | None = None
 
-        profile, loaded, _warn = load_call_level_profile(self.profile_path)
-        if not loaded:
-            profile.hotkey = DEFAULT_CALL_HOTKEY.model_copy(deep=True)
+        profile, _loaded, _warn = load_call_level_profile(self.profile_path)
         self.profile: CallAutoLevelProfile = profile
-        initial_ref = (
-            float(profile.ref_pre_db)
-            if profile.ref_pre_db is not None
-            else DEFAULT_FALLBACK_REF_PRE_DB
+        self.logger = CallDiagnosticLogger(
+            self.results_dir / CALL_LOGS_SUBDIR,
+            enabled=self.profile.diagnostics_logging_enabled,
         )
-        self.session = CallAutoLevelSession(self.profile, ref_pre_db=initial_ref)
+        self.session = CallAutoLevelSession(
+            self.profile, ref_pre_db=self._resolved_cached_ref_db()
+        )
         self.overlay = CallAutoLevelOverlay()
         self.hotkey = (
             hotkey_manager
@@ -102,10 +103,12 @@ class CallModeController(QObject):
         self._return_timer.setInterval(RETURN_RAMP_STEP_MS)
         self._return_timer.timeout.connect(self._on_return_ramp_tick)
 
-        self.hotkey.triggered.connect(self.toggle_call)
+        self.hotkey.triggered.connect(lambda: self.toggle_call(source="hotkey"))
         self.overlay.adjust_requested.connect(self.user_adjust)
         self.overlay.remeasure_requested.connect(self.remeasure)
-        self.overlay.close_requested.connect(lambda: self.end_call(immediate=False))
+        self.overlay.close_requested.connect(
+            lambda: self.end_call(immediate=False, reason="overlay_close")
+        )
         self.overlay.enable_processing_requested.connect(self.enable_processing_requested.emit)
         self.overlay.position_changed.connect(self._on_overlay_position_changed)
         self._ref_ready.connect(self._on_ref_ready)
@@ -125,6 +128,18 @@ class CallModeController(QObject):
     def last_update(self) -> TrimUpdate | None:
         return self._last_update
 
+    @property
+    def logs_dir(self) -> Path:
+        return self.logger.logs_dir
+
+    def set_diagnostics_logging_enabled(self, enabled: bool) -> None:
+        """Enable or disable diagnostic call logging and persist in profile."""
+        flag = bool(enabled)
+        self.profile.diagnostics_logging_enabled = flag
+        self.logger.set_enabled(flag)
+        self.profile.save_json(self.profile_path)
+        self.profile_changed.emit(self.profile)
+
     def set_repository(self, repository: StimulusRepository | None) -> None:
         self.repository = repository
 
@@ -134,6 +149,12 @@ class CallModeController(QObject):
 
     def _base_volume_db(self) -> float:
         return float(self._settings_provider().volume_db)
+
+    def _resolved_cached_ref_db(self) -> float:
+        current_fp = compute_enhancer_fingerprint(self._settings_provider())
+        if self.profile.ref_pre_db is not None and self.profile.enhancer_fingerprint == current_fp:
+            return float(self.profile.ref_pre_db)
+        return DEFAULT_FALLBACK_REF_PRE_DB
 
     def _is_processing_enabled(self) -> bool:
         settings = self._settings_provider()
@@ -155,13 +176,13 @@ class CallModeController(QObject):
             self._return_timer.stop()
         self._ramp_remaining_steps = 0
 
-    def toggle_call(self) -> None:
+    def toggle_call(self, *, source: str = "manual") -> None:
         if self._active:
-            self.end_call(immediate=False)
+            self.end_call(immediate=False, reason=source)
         else:
-            self.start_call()
+            self.start_call(source=source)
 
-    def start_call(self) -> TrimUpdate | None:
+    def start_call(self, *, source: str = "manual") -> TrimUpdate | None:
         """Start call auto-leveling, enable metering, show overlay without stealing focus."""
         if self._closed:
             return None
@@ -169,13 +190,26 @@ class CallModeController(QObject):
         if self._active:
             return self._last_update
 
+        self.session.set_ref_pre_db(self._resolved_cached_ref_db())
         self.schedule_reference_refresh()
-        update = self.session.start_call(self._base_volume_db())
+        base_volume_db = self._base_volume_db()
+        update = self.session.start_call(base_volume_db)
         self._last_update = update
         self._active = True
         self._reset_ring_cursor()
 
         processing = self._is_processing_enabled()
+        self._last_processing_enabled = processing
+        self.logger.start_call(
+            source=source,
+            ref_pre_db=self.session.ref_pre_db,
+            base_volume_db=base_volume_db,
+            bias_db=self.profile.bias_db,
+            learned_calls=self.profile.learned_calls,
+            enhancer_fingerprint=self.profile.enhancer_fingerprint,
+            processing_enabled=processing,
+            hotkey_label=self.hotkey.active_label,
+        )
         if self.live_stream is not None:
             self.live_stream.set_call_trim_db(0.0)
             self.live_stream.set_metering_enabled(processing)
@@ -183,7 +217,7 @@ class CallModeController(QObject):
         self._poll_timer.start()
         self.overlay.set_collapsed(False)
         self.overlay.apply_update(
-            update, base_volume_db=self._base_volume_db(), processing_enabled=processing
+            update, base_volume_db=base_volume_db, processing_enabled=processing
         )
         self.overlay.restore_position(self.profile.overlay_pos)
         self.overlay.show()
@@ -215,11 +249,12 @@ class CallModeController(QObject):
         if ring is None:
             return self._last_update
 
-        batch, new_cursor, _overrun = ring.read_since(self._ring_cursor)
+        batch, new_cursor, overrun = ring.read_since(self._ring_cursor)
         self._ring_cursor = new_cursor
         if len(batch) > 0:
             update = self.session.push_frames(batch)
             self._last_update = update
+            self.logger.log_poll(batch, update, overrun=overrun)
             stream.set_call_trim_db(update.target_trim_db)
             self.overlay.apply_update(
                 update, base_volume_db=self._base_volume_db(), processing_enabled=True
@@ -229,8 +264,10 @@ class CallModeController(QObject):
     def user_adjust(self, step_db: float) -> TrimUpdate | None:
         if not self._active:
             return None
+        trim_before = float(self.session.current_trim_db)
         update = self.session.user_adjust(step_db)
         self._last_update = update
+        self.logger.log_user_adjust(step_db=step_db, trim_before=trim_before, update=update)
         if self.live_stream is not None:
             self.live_stream.set_call_trim_db(update.target_trim_db)
         self.overlay.apply_update(
@@ -243,9 +280,16 @@ class CallModeController(QObject):
     def remeasure(self) -> TrimUpdate | None:
         if not self._active:
             return None
+        prev_phase = self.session.phase
+        prev_trim_db = float(self.session.current_trim_db)
         self._reset_ring_cursor()
         update = self.session.remeasure()
         self._last_update = update
+        if self.live_stream is not None:
+            self.live_stream.set_call_trim_db(update.target_trim_db)
+        self.logger.log_remeasure(
+            prev_phase=prev_phase, prev_trim_db=prev_trim_db, update=update
+        )
         self.overlay.apply_update(
             update,
             base_volume_db=self._base_volume_db(),
@@ -258,6 +302,11 @@ class CallModeController(QObject):
         if not self._active:
             return
         processing = self._is_processing_enabled()
+        if processing != self._last_processing_enabled:
+            self._last_processing_enabled = processing
+            self.logger.log_processing_state(
+                processing_enabled=processing, update=self._last_update
+            )
         if self.live_stream is not None:
             self.live_stream.set_metering_enabled(processing)
             if processing:
@@ -269,7 +318,7 @@ class CallModeController(QObject):
                 processing_enabled=processing,
             )
 
-    def end_call(self, *, immediate: bool = False) -> CallSummary | None:
+    def end_call(self, *, immediate: bool = False, reason: str = "manual") -> CallSummary | None:
         """End the active call, save profile, hide overlay, and return trim to 0 dB."""
         if not self._active:
             if immediate:
@@ -284,9 +333,12 @@ class CallModeController(QObject):
             self.live_stream.set_metering_enabled(False)
 
         start_trim = float(self.session.current_trim_db)
+        bias_before = float(self.profile.bias_db)
         summary = self.session.end_call()
+        self.logger.end_call(reason=reason, summary=summary, bias_before=bias_before)
         self._active = False
         self._last_update = None
+        self._last_processing_enabled = None
         self.profile.save_json(self.profile_path)
         self.overlay.hide()
 
@@ -386,7 +438,7 @@ class CallModeController(QObject):
     def shutdown(self) -> None:
         """Stop timers, end active call with immediate trim reset, and release hotkey."""
         self._closed = True
-        self.end_call(immediate=True)
+        self.end_call(immediate=True, reason="shutdown")
         self.hotkey.unregister()
         self.overlay.hide()
         self.overlay.close()

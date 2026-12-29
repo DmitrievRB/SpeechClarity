@@ -26,8 +26,10 @@ _CLARITY_SHELF_MAX_DB = 2.8
 _HEADROOM_SAFE_PEAK_DB = 12.0
 _HEADROOM_MAX_CUT_DB = 12.0
 _TRIM_RAMP_MS = 30.0
-_SPEECH_BAND_LOW_HZ = 900.0
+_SPEECH_BAND_LOW_HZ = 300.0
 _SPEECH_BAND_HIGH_HZ = 3400.0
+_RINGBACK_NOTCH_LOW_HZ = 390.0
+_RINGBACK_NOTCH_HIGH_HZ = 510.0
 _TOTAL_VOL_MIN_DB = -18.0
 _TOTAL_VOL_MAX_DB = 12.0
 _CALL_TRIM_MIN_ABS_DB = -30.0
@@ -184,13 +186,24 @@ class EnhancerProcessor:
         self._bp_needs_reset = False
         self._feature_ring = BlockFeatureRing(capacity=1024)
         if 0.0 < _SPEECH_BAND_LOW_HZ < _SPEECH_BAND_HIGH_HZ < nyquist:
-            self._bp_sos = signal.butter(
+            bp_sos = signal.butter(
                 2,
                 [_SPEECH_BAND_LOW_HZ, _SPEECH_BAND_HIGH_HZ],
                 btype="bandpass",
                 fs=self.sample_rate_hz,
                 output="sos",
             )
+            if 0.0 < _RINGBACK_NOTCH_LOW_HZ < _RINGBACK_NOTCH_HIGH_HZ < nyquist:
+                notch_sos = signal.butter(
+                    2,
+                    [_RINGBACK_NOTCH_LOW_HZ, _RINGBACK_NOTCH_HIGH_HZ],
+                    btype="bandstop",
+                    fs=self.sample_rate_hz,
+                    output="sos",
+                )
+                self._bp_sos = np.vstack((bp_sos, notch_sos))
+            else:
+                self._bp_sos = bp_sos
         else:
             self._bp_sos = _IDENTITY_SOS.reshape(1, 6).copy()
         self._bp_zi = np.zeros((self._bp_sos.shape[0], 2), dtype=np.float64)
@@ -203,12 +216,14 @@ class EnhancerProcessor:
     @property
     def call_trim_db(self) -> float:
         """Current target relative call trim offset in dB."""
-        return self._call_trim_db
+        with self._lock:
+            return self._call_trim_db
 
     @property
     def metering_enabled(self) -> bool:
         """Whether pre/post-WDRC block feature metering is active."""
-        return self._metering_enabled
+        with self._lock:
+            return self._metering_enabled
 
     @property
     def feature_ring(self) -> BlockFeatureRing:
@@ -220,14 +235,17 @@ class EnhancerProcessor:
         val = float(db)
         if not math.isfinite(val):
             raise ValueError(f"call_trim_db must be finite, got {db}")
-        self._call_trim_db = max(_CALL_TRIM_MIN_ABS_DB, min(_CALL_TRIM_MAX_ABS_DB, val))
+        clamped = max(_CALL_TRIM_MIN_ABS_DB, min(_CALL_TRIM_MAX_ABS_DB, val))
+        with self._lock:
+            self._call_trim_db = clamped
 
     def set_metering_enabled(self, enabled: bool) -> None:
         """Toggle pre/post-WDRC feature metering (zero DSP overhead when False)."""
         flag = bool(enabled)
-        if flag and not self._metering_enabled:
-            self._bp_needs_reset = True
-        self._metering_enabled = flag
+        with self._lock:
+            if flag and not self._metering_enabled:
+                self._bp_needs_reset = True
+            self._metering_enabled = flag
 
     def _compute_trim_target_gain(self, volume_db: float, trim_db: float) -> float:
         if abs(trim_db) < 1e-9:

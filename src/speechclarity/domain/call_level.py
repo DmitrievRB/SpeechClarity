@@ -16,11 +16,11 @@ MAX_CALL_HISTORY = 30
 class HotkeySpec(BaseModel):
     """Layout-independent global hotkey specification for toggling call mode."""
 
-    modifiers: tuple[str, ...] = ("alt",)
+    modifiers: tuple[str, ...] = ("win",)
     scancode: int = 0x29
-    left_alt_only: bool = True
+    left_alt_only: bool = False
     mask_key: bool = False
-    label: str = "Left Alt + ~/ё"
+    label: str = "Win + ~/ё"
 
 
 class CallRecord(BaseModel):
@@ -47,8 +47,10 @@ class CallAutoLevelProfile(BaseModel):
     provisional_active_sec: float = Field(default=1.5, gt=0.0)
     lock_active_sec: float = Field(default=4.5, gt=0.0)
     max_wall_sec: float = Field(default=10.0, gt=0.0)
+    max_wait_for_speech_sec: float = Field(default=60.0, gt=0.0)
     history: list[CallRecord] = Field(default_factory=list)
     overlay_pos: tuple[int, int] | None = None
+    diagnostics_logging_enabled: bool = True
 
     @field_validator("history")
     @classmethod

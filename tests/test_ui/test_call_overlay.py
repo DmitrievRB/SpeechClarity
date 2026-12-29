@@ -89,7 +89,10 @@ def test_overlay_statuses_trim_tooltip_and_buttons(qapp) -> None:
         elif kind == "e":
             enables += 1
 
-    overlay.apply_update(_make_update(phase="listening", trim_db=0.0))
+    overlay.apply_update(_make_update(phase="listening", active_sec=0.0, trim_db=0.0))
+    assert "Жду голос собеседника" in overlay.status_label.text()
+
+    overlay.apply_update(_make_update(phase="listening", active_sec=1.0, trim_db=0.0))
     assert "Слушаю собеседника" in overlay.status_label.text()
     assert overlay.trim_label.text() == "+0.0 дБ"
     assert overlay.lamp.is_lit is True

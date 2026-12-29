@@ -294,12 +294,14 @@ class SoundDeviceLiveStream:
         self.processor.set_metering_enabled(enabled)
 
     def set_bypass(self, bypassed: bool) -> None:
-        self.is_bypassed = bool(bypassed)
-        if self.is_bypassed:
+        flag = bool(bypassed)
+        if flag:
+            self.is_bypassed = True
             self.set_call_trim_db(0.0)
             self.set_metering_enabled(False)
         else:
             self.processor.reset()
+            self.is_bypassed = False
 
     def update_settings(self, settings: SoundEnhancerSettings) -> None:
         self.processor.update_settings(settings)

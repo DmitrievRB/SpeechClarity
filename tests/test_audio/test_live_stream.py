@@ -443,3 +443,20 @@ def test_live_stream_call_trim_metering_bypass_reset_and_fake_injection(
     assert real.processor.call_trim_db == pytest.approx(0.0)
     assert real.processor.metering_enabled is False
 
+
+def test_sounddevice_set_bypass_false_resets_processor_before_clearing_flag() -> None:
+    stream = SoundDeviceLiveStream(SoundEnhancerSettings(enabled=True))
+    stream.set_bypass(True)
+    observed_bypass_during_reset: list[bool] = []
+    original_reset = stream.processor.reset
+
+    def _spy_reset() -> None:
+        observed_bypass_during_reset.append(stream.is_bypassed)
+        original_reset()
+
+    stream.processor.reset = _spy_reset  # type: ignore[method-assign]
+    stream.set_bypass(False)
+
+    assert observed_bypass_during_reset == [True]
+    assert stream.is_bypassed is False
+
