@@ -18,7 +18,7 @@ LimitReason = Literal[None, "peak", "noise", "range"]
 _PEAK_CEILING_DBFS = -1.8
 _NOISE_CEILING_DBFS = -50.0
 _TRIM_ABS_MIN_DB = -18.0
-_TRIM_ABS_MAX_DB = 15.0
+_TRIM_ABS_MAX_DB = 18.0
 _TOTAL_VOL_MIN_DB = -18.0
 _TOTAL_VOL_MAX_DB = 12.0
 _DEFAULT_SLEW_DB_PER_SEC = 12.0
@@ -28,6 +28,13 @@ _INITIAL_LEARNING_ALPHA = 0.5
 _STEADY_LEARNING_ALPHA = 0.3
 _INITIAL_LEARNING_CALLS = 3
 _BIAS_LIMIT_DB = 10.0
+_LOCKED_DOWN_DEADBAND_DB = 2.5
+_LOCKED_PEAK_DOWN_DEADBAND_DB = 1.0
+_LOCKED_UP_DEADBAND_DB = 3.5
+_LOCKED_MIN_DOWN_ACTIVE_SEC = 2.0
+_LOCKED_MIN_UP_ACTIVE_SEC = 3.5
+_LOCKED_SLEW_DOWN_DB_PER_SEC = 4.0
+_LOCKED_SLEW_UP_DB_PER_SEC = 2.0
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -159,8 +166,13 @@ class CallAutoLevelSession:
     def _slew_toward_desired(self, dt_sec: float) -> None:
         if dt_sec <= 0.0:
             return
-        max_delta = self.slew_rate_db_per_sec * dt_sec
         diff = self._desired_trim_db - self._current_trim_db
+        if self._phase == "locked" and not self._user_adjusted:
+            rate = _LOCKED_SLEW_DOWN_DB_PER_SEC if diff < 0.0 else _LOCKED_SLEW_UP_DB_PER_SEC
+            rate = min(rate, self.slew_rate_db_per_sec)
+        else:
+            rate = self.slew_rate_db_per_sec
+        max_delta = rate * dt_sec
         if abs(diff) <= max_delta:
             self._current_trim_db = self._desired_trim_db
         else:
@@ -215,9 +227,41 @@ class CallAutoLevelSession:
         snap = self._meter.push(frames)
         if self._phase in ("listening", "provisional"):
             self._evaluate_active_phase(snap)
+        elif self._phase == "locked":
+            self._evaluate_locked_adaptation(snap)
 
         self._slew_toward_desired(batch_dt)
         return self._make_update(snap)
+
+    def _evaluate_locked_adaptation(self, snap: MeterSnapshot) -> None:
+        if (
+            self._user_adjusted
+            or self._unrecognized
+            or snap.recent_level_db is None
+            or snap.recent_active_sec < _LOCKED_MIN_DOWN_ACTIVE_SEC
+        ):
+            return
+        new_target, new_reason = _compute_bounded_trim(
+            ref_pre_db=self.ref_pre_db,
+            active_level_db=snap.recent_level_db,
+            bias_db=self.profile.bias_db,
+            peak_p99_db=snap.recent_peak_p99_db,
+            post_noise_db=snap.post_noise_db,
+            base_volume_db=self._base_volume_db,
+        )
+        delta = new_target - self._desired_trim_db
+        should_lower = delta <= -_LOCKED_DOWN_DEADBAND_DB or (
+            new_reason == "peak" and delta <= -_LOCKED_PEAK_DOWN_DEADBAND_DB
+        )
+        should_raise = (
+            delta >= _LOCKED_UP_DEADBAND_DB
+            and snap.recent_active_sec >= _LOCKED_MIN_UP_ACTIVE_SEC
+        )
+        if should_lower or should_raise:
+            self._desired_trim_db = new_target
+            self._auto_reference_trim = new_target
+            self._locked_active_level_db = snap.recent_level_db
+            self._limit_reason = new_reason
 
     def _evaluate_active_phase(self, snap: MeterSnapshot) -> None:
         prof = self.profile

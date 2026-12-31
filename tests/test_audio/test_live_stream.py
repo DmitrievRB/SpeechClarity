@@ -460,3 +460,174 @@ def test_sounddevice_set_bypass_false_resets_processor_before_clearing_flag() ->
     assert observed_bypass_during_reset == [True]
     assert stream.is_bypassed is False
 
+
+def test_wasapi_priority_low_latency_fallback_and_sample_rate_autodetect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from speechclarity.audio.fake_live_stream import FakeLiveStream as DirectFake
+
+    assert DirectFake is FakeLiveStream
+
+    hostapis = [
+        {"name": "MME"},
+        {"name": "Windows DirectSound"},
+        {"name": "Windows WASAPI"},
+    ]
+    devices = [
+        # MME devices (indices 0, 1)
+        {
+            "name": "CABLE Output (VB-Audio Virtual Cable)",
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+        {
+            "name": "Наушники (BT-500)",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 44100.0,
+            "hostapi": 0,
+        },
+        # DirectSound devices (indices 2, 3)
+        {
+            "name": "CABLE Output (VB-Audio Virtual Cable)",
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+            "default_samplerate": 48000.0,
+            "hostapi": 1,
+        },
+        {
+            "name": "Наушники (BT-500)",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 44100.0,
+            "hostapi": 1,
+        },
+        # WASAPI devices (indices 4, 5)
+        {
+            "name": "CABLE Output (VB-Audio Virtual Cable)",
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+            "default_samplerate": 48000.0,
+            "hostapi": 2,
+        },
+        {
+            "name": "Наушники (BT-500)",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 44100.0,
+            "hostapi": 2,
+        },
+    ]
+
+    attempts: list[dict[str, object]] = []
+
+    class _MockStream(_FakeSDStream):
+        active = True
+
+    def _stream_prefer_wasapi(**kwargs: object) -> _MockStream:
+        attempts.append(dict(kwargs))
+        return _MockStream(**kwargs)
+
+    monkeypatch.setattr(
+        live_module,
+        "sd",
+        SimpleNamespace(
+            query_hostapis=lambda: hostapis,
+            query_devices=lambda: devices,
+            Stream=_stream_prefer_wasapi,
+        ),
+    )
+
+    # Auto-detects WASAPI + 44100 Hz from output device and requests latency="low".
+    stream = SoundDeviceLiveStream(SoundEnhancerSettings(enabled=True))
+    assert stream.start() is True
+    assert attempts[0]["device"] == (4, 5)
+    assert attempts[0]["samplerate"] == 44100
+    assert attempts[0]["latency"] == "low"
+    assert stream.sample_rate_hz == 44100
+    assert stream.processor.sample_rate_hz == 44100
+    assert stream.active_hostapi_name == "Windows WASAPI"
+    stream.stop()
+
+    # Fallback from WASAPI to DirectSound when WASAPI Stream() raises.
+    attempts.clear()
+
+    def _stream_fail_wasapi(**kwargs: object) -> _MockStream:
+        attempts.append(dict(kwargs))
+        if kwargs["device"] == (4, 5):
+            raise RuntimeError("WASAPI exclusive/busy")
+        return _MockStream(**kwargs)
+
+    monkeypatch.setattr(
+        live_module,
+        "sd",
+        SimpleNamespace(
+            query_hostapis=lambda: hostapis,
+            query_devices=lambda: devices,
+            Stream=_stream_fail_wasapi,
+        ),
+    )
+    fb_stream = SoundDeviceLiveStream(SoundEnhancerSettings(enabled=True))
+    assert fb_stream.start() is True
+    assert fb_stream.active_hostapi_name == "Windows DirectSound"
+    assert attempts[-1]["device"] == (2, 3)
+    fb_stream.stop()
+
+
+def test_sounddevice_live_stream_check_health_detects_disconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    devices = [
+        {
+            "name": "CABLE Output (VB-Audio Virtual Cable)",
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+        {
+            "name": "Наушники (BT-500)",
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+            "default_samplerate": 48000.0,
+            "hostapi": 0,
+        },
+    ]
+
+    class _DroppingStream(_FakeSDStream):
+        active = True
+
+    created: list[_DroppingStream] = []
+
+    def _make(**kwargs: object) -> _DroppingStream:
+        obj = _DroppingStream(**kwargs)
+        created.append(obj)
+        return obj
+
+    monkeypatch.setattr(
+        live_module,
+        "sd",
+        SimpleNamespace(
+            query_hostapis=lambda: [{"name": "Windows WASAPI"}],
+            query_devices=lambda: list(devices),
+            Stream=_make,
+        ),
+    )
+    stream = SoundDeviceLiveStream(
+        SoundEnhancerSettings(enabled=True, output_device_name="Наушники (BT-500)")
+    )
+    assert stream.start() is True
+    assert stream.check_health() == (True, None)
+
+    # Simulate BT disconnect: device vanishes from query_devices and stream becomes inactive.
+    created[0].active = False
+    devices.pop()
+    healthy, msg = stream.check_health()
+    assert healthy is False
+    assert stream.is_running is False
+    assert stream.device_lost is True
+    assert msg is not None and "BT-500" in msg
+
+

@@ -6,6 +6,7 @@ import numpy as np
 import sounddevice as sd
 
 from speechclarity.audio.backend import AudioDeviceInfo, validate_stereo_buffer
+from speechclarity.audio.devices import match_output_device, query_all_devices
 from speechclarity.config import SAMPLE_RATE_HZ
 
 
@@ -19,6 +20,18 @@ class SoundDeviceBackend:
     ) -> None:
         self.device = device
         self.sample_rate_hz = sample_rate_hz
+
+    def set_output_device(self, name: str | None, hostapi: str | None = None) -> None:
+        """Bind playback to a matching physical device index, or None for default."""
+        if not name:
+            self.device = None
+            return
+        matched = match_output_device(
+            query_all_devices(sd),
+            name,
+            preferred_hostapi_name=hostapi,
+        )
+        self.device = matched.index if matched is not None else None
 
     def play(
         self,

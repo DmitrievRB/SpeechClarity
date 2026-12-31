@@ -84,6 +84,17 @@ class TestView(qw.QWidget):
         )
         root.addWidget(self.signal_indicator)
 
+        self.gentle_hint_label = qw.QLabel("")
+        self.gentle_hint_label.setWordWrap(True)
+        self.gentle_hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.gentle_hint_label.setStyleSheet(
+            "background-color: rgba(245, 158, 11, 0.14); color: #fde68a; "
+            "border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 10px; "
+            "font-size: 13px; padding: 8px 12px;"
+        )
+        self.gentle_hint_label.setVisible(False)
+        root.addWidget(self.gentle_hint_label)
+
         level_box = qw.QVBoxLayout()
         self.level_label = qw.QLabel("Уровень сигнала: —")
         self.level_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -173,6 +184,7 @@ class TestView(qw.QWidget):
         """Start a fresh sequential pure-tone threshold sweep."""
         self._auto_timer.stop()
         self.audio_backend.stop()
+        self.gentle_hint_label.setVisible(False)
         self.settings = settings
         self.tone_session = ToneSweepSession(
             ear_mode=settings.ear_mode,
@@ -200,6 +212,14 @@ class TestView(qw.QWidget):
             return
         self.audio_backend.stop()
         next_prompt = self.tone_session.submit_response(heard)
+        if self.tone_session.last_was_false_alarm:
+            self.gentle_hint_label.setText(
+                "Сейчас была пауза для проверки — ничего страшного! "
+                "Нажимайте «Слышу», только когда действительно услышите сигнал."
+            )
+            self.gentle_hint_label.setVisible(True)
+        else:
+            self.gentle_hint_label.setVisible(False)
         if next_prompt is None or self.tone_session.is_finished:
             self._finish_session()
             return
@@ -212,6 +232,7 @@ class TestView(qw.QWidget):
         self._signal_token += 1
         self.audio_backend.stop()
         self.signal_lamp.stop()
+        self.gentle_hint_label.setVisible(False)
         self.tone_session = None
         self.test_aborted.emit()
 
@@ -229,10 +250,15 @@ class TestView(qw.QWidget):
             else:
                 self.signal_lamp.stop()
             return
-        self.progress_label.setText(
-            f"{_EAR_LABELS[prompt.ear]} • Частота {prompt.band_index_in_ear} из "
-            f"{prompt.bands_per_ear}: {prompt.band_hz} Гц"
+        freq_desc = (
+            f"Контрольная перепроверка {prompt.band_hz} Гц"
+            if prompt.is_retest
+            else (
+                f"Частота {prompt.band_index_in_ear} из "
+                f"{prompt.bands_per_ear}: {prompt.band_hz} Гц"
+            )
         )
+        self.progress_label.setText(f"{_EAR_LABELS[prompt.ear]} • {freq_desc}")
         self.progress_bar.setValue(int(round(self.tone_session.progress_fraction() * 100)))
 
         cfg = self.tone_session.config
@@ -305,6 +331,7 @@ class TestView(qw.QWidget):
         self._auto_timer.stop()
         self._signal_token += 1
         self.signal_lamp.stop()
+        self.gentle_hint_label.setVisible(False)
         if self.tone_session is None or self.settings is None:
             return
         profile = self.tone_session.build_profile(

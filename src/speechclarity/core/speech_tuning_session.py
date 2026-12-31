@@ -8,7 +8,6 @@ import numpy as np
 
 from speechclarity.audio.backend import AudioBackend
 from speechclarity.config import FADE_MS, HEADROOM_DBFS, MAX_REPLAYS_PER_TRIAL, SAMPLE_RATE_HZ
-from speechclarity.core.ax_session import ReplayLimitExceededError
 from speechclarity.core.stimuli import StimulusRepository
 from speechclarity.domain.models import (
     EarChannel,
@@ -24,6 +23,10 @@ from speechclarity.dsp.mixer import pan_mono_to_stereo
 from speechclarity.dsp.noise import generate_pink_noise, scale_noise_to_snr
 
 DEFAULT_SPEECH_TUNING_BANDS_HZ: tuple[int, ...] = (2000, 3000, 4000, 6000)
+
+
+class ReplayLimitExceededError(RuntimeError):
+    """Raised when a user tries to replay a trial beyond max_replays."""
 
 
 @dataclass(frozen=True, slots=True)

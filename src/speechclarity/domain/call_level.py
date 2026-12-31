@@ -4,13 +4,94 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from speechclarity.config import RESULTS_DIR
 
 CALL_AUTO_LEVEL_FILENAME = "call_auto_level.json"
 MAX_CALL_HISTORY = 30
+
+TriggerFlow = Literal["capture", "any"]
+
+
+_GENERIC_APP_DIRS = frozenset(
+    {
+        "windows",
+        "system32",
+        "syswow64",
+        "program files",
+        "program files (x86)",
+    }
+)
+
+
+def _normalize_dir(value: str) -> str:
+    return value.strip().replace("/", "\\").rstrip("\\").lower()
+
+
+def _extract_safe_app_dir(path_str: str) -> str | None:
+    cleaned = path_str.strip().replace("/", "\\")
+    if "\\" not in cleaned:
+        return None
+    parent = cleaned.rsplit("\\", 1)[0].rstrip("\\")
+    if not parent or parent.endswith(":"):
+        return None
+    norm = parent.lower()
+    leaf = norm.rsplit("\\", 1)[-1]
+    if leaf in _GENERIC_APP_DIRS:
+        return None
+    return norm
+
+
+class WatchedCallApp(BaseModel):
+    """User-selected application tracked for call auto-leveling via WASAPI audio sessions."""
+
+    process_name: str
+    display_name: str = ""
+    trigger_flow: TriggerFlow = "capture"
+    app_dir: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _derive_app_dir(cls, data: object) -> object:
+        if isinstance(data, dict) and not data.get("app_dir"):
+            raw_proc = data.get("process_name")
+            if isinstance(raw_proc, str):
+                derived = _extract_safe_app_dir(raw_proc)
+                if derived is not None:
+                    updated = dict(data)
+                    updated["app_dir"] = derived
+                    return updated
+        return data
+
+    @field_validator("process_name")
+    @classmethod
+    def _normalize_process_name(cls, value: str) -> str:
+        name = Path(value.strip().replace("\\", "/")).name.lower()
+        if not name:
+            raise ValueError("process_name must not be empty")
+        return name
+
+    @field_validator("app_dir")
+    @classmethod
+    def _normalize_app_dir(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        norm = _normalize_dir(value)
+        if not norm or norm.endswith(":"):
+            return None
+        leaf = norm.rsplit("\\", 1)[-1]
+        if leaf in _GENERIC_APP_DIRS:
+            return None
+        return norm
+
+    @model_validator(mode="after")
+    def _default_display_name(self) -> WatchedCallApp:
+        cleaned = self.display_name.strip()
+        self.display_name = cleaned or Path(self.process_name).stem or self.process_name
+        return self
 
 
 class HotkeySpec(BaseModel):
@@ -51,6 +132,20 @@ class CallAutoLevelProfile(BaseModel):
     history: list[CallRecord] = Field(default_factory=list)
     overlay_pos: tuple[int, int] | None = None
     diagnostics_logging_enabled: bool = True
+    auto_detect_calls: bool = True
+    watched_apps: list[WatchedCallApp] = Field(default_factory=list)
+
+    @field_validator("watched_apps")
+    @classmethod
+    def _dedup_watched_apps(cls, value: list[WatchedCallApp]) -> list[WatchedCallApp]:
+        seen: set[str] = set()
+        result: list[WatchedCallApp] = []
+        for app in value:
+            if app.process_name in seen:
+                continue
+            seen.add(app.process_name)
+            result.append(app)
+        return result
 
     @field_validator("history")
     @classmethod

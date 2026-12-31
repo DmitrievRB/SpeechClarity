@@ -6,7 +6,7 @@ from PySide6 import QtWidgets as qw
 from PySide6.QtCore import Signal
 
 from speechclarity.audio.backend import AudioBackend
-from speechclarity.config import DEFAULT_BANDS_HZ
+from speechclarity.config import DEFAULT_BANDS_HZ, DEFAULT_HEADPHONES_MODEL
 from speechclarity.core.tone_session import ToneSweepConfig
 from speechclarity.domain.models import HearingProfile, SessionSettings
 from speechclarity.ui.test_view import TestView
@@ -25,7 +25,7 @@ class EqStepWidget(qw.QWidget):
     ) -> None:
         super().__init__(parent)
         self.audio_backend = audio_backend
-        self._headphones_model = "Walker WBT-83"
+        self._headphones_model = DEFAULT_HEADPHONES_MODEL
         layout = qw.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.test_view = TestView(self.audio_backend, minimal=True)
@@ -36,7 +36,7 @@ class EqStepWidget(qw.QWidget):
         return self._headphones_model
 
     def set_headphones_model(self, model: str) -> None:
-        self._headphones_model = model.strip() or "Walker WBT-83"
+        self._headphones_model = model.strip() or DEFAULT_HEADPHONES_MODEL
 
     def start_test(
         self,

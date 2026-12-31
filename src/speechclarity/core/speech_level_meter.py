@@ -15,6 +15,8 @@ _NOISE_INIT_DB = -70.0
 _NOISE_WINDOW_SEC = 10.0
 _NOISE_SMOOTH_TAU_SEC = 0.4
 _INITIAL_NOISE_CALIB_SEC = 1.5
+_MAX_INIT_NOISE_CALIB_DB = -45.0
+_MAX_STEADY_NOISE_CALIB_DB = -35.0
 _ABS_ACTIVE_FLOOR_DB = -55.0
 _SNR_GATE_DB = 10.0
 _MIN_SPEECH_BAND_RATIO = 0.06
@@ -25,6 +27,8 @@ _MOD_MIN_STD_DB = 3.5
 _TRIM_TOP_FRACTION = 0.05
 _FULL_CONFIDENCE_SEC = 2.5
 _MAX_STORED_FRAMES = 6000
+_RECENT_WINDOW_SEC = 4.0
+_RECENT_MIN_ACTIVE_SEC = 1.5
 
 
 def _energy_to_db(energy: float) -> float:
@@ -46,6 +50,9 @@ class MeterSnapshot:
     peak_p99_db: float | None
     confidence: float
     is_speech_now: bool
+    recent_active_sec: float = 0.0
+    recent_level_db: float | None = None
+    recent_peak_p99_db: float | None = None
 
 
 class SpeechLevelMeter:
@@ -73,6 +80,8 @@ class SpeechLevelMeter:
 
         self._active_post_energies: list[float] = []
         self._active_post_peaks: list[float] = []
+        self._recent_active: deque[tuple[float, float, float]] = deque()
+        self._recent_active_sec = 0.0
 
     def _update_noise_floor(self, pre_db: float, post_db: float, dt: float) -> None:
         self._noise_window.append((pre_db, post_db, dt))
@@ -106,14 +115,22 @@ class SpeechLevelMeter:
         pre_db_arr = np.array([item[0] for item in frames], dtype=np.float64)
         if float(np.std(pre_db_arr)) < _MOD_MIN_STD_DB:
             self._failed_mod_windows += 1
+            for pre_db, post_e, _, frame_dt, _ in frames:
+                if pre_db <= _MAX_STEADY_NOISE_CALIB_DB:
+                    self._update_noise_floor(pre_db, _energy_to_db(post_e), frame_dt)
             return
 
         self._accepted_windows += 1
         self._active_sec += active_dt
-        for _, post_e, post_p, _, is_active in frames:
+        for _, post_e, post_p, frame_dt, is_active in frames:
             if is_active:
                 self._active_post_energies.append(post_e)
                 self._active_post_peaks.append(post_p)
+                self._recent_active.append((post_e, post_p, frame_dt))
+                self._recent_active_sec += frame_dt
+        while self._recent_active_sec > _RECENT_WINDOW_SEC and len(self._recent_active) > 1:
+            _, _, old_dt = self._recent_active.popleft()
+            self._recent_active_sec -= old_dt
         if len(self._active_post_energies) > _MAX_STORED_FRAMES:
             del self._active_post_energies[:-_MAX_STORED_FRAMES]
             del self._active_post_peaks[:-_MAX_STORED_FRAMES]
@@ -138,11 +155,15 @@ class SpeechLevelMeter:
             threshold_db = max(self._pre_noise_db + _SNR_GATE_DB, _ABS_ACTIVE_FLOOR_DB)
             raw_active = (pre_db > threshold_db) and (band_ratio >= _MIN_SPEECH_BAND_RATIO)
 
-            # Update noise floor only on non-speech, below-floor frames, or initial startup.
+            # Update noise floor on non-speech, below-floor, or quiet startup frames.
             if (
                 not raw_active
                 or pre_db <= self._pre_noise_db
-                or (self._active_sec == 0.0 and self._wall_sec <= _INITIAL_NOISE_CALIB_SEC)
+                or (
+                    self._active_sec == 0.0
+                    and self._wall_sec <= _INITIAL_NOISE_CALIB_SEC
+                    and pre_db <= _MAX_INIT_NOISE_CALIB_DB
+                )
             ):
                 self._update_noise_floor(pre_db, post_db, dt)
 
@@ -189,6 +210,17 @@ class SpeechLevelMeter:
         mod_quality = self._accepted_windows / denom
         confidence = round(max(0.0, min(1.0, duration_score * mod_quality)), 3)
 
+        recent_level_db: float | None = None
+        recent_peak_p99_db: float | None = None
+        if self._recent_active_sec >= _RECENT_MIN_ACTIVE_SEC and self._recent_active:
+            r_energies = np.sort(
+                np.asarray([item[0] for item in self._recent_active], dtype=np.float64)
+            )
+            r_keep = max(1, int(math.floor(r_energies.size * (1.0 - _TRIM_TOP_FRACTION))))
+            recent_level_db = round(_energy_to_db(float(np.mean(r_energies[:r_keep]))), 2)
+            r_peaks = np.asarray([item[1] for item in self._recent_active], dtype=np.float64)
+            recent_peak_p99_db = round(_amp_to_db(float(np.percentile(r_peaks, 99))), 2)
+
         return MeterSnapshot(
             active_sec=round(self._active_sec, 4),
             wall_sec=round(self._wall_sec, 4),
@@ -197,4 +229,7 @@ class SpeechLevelMeter:
             peak_p99_db=round(peak_p99_db, 2),
             confidence=confidence,
             is_speech_now=self._is_speech_now,
+            recent_active_sec=round(self._recent_active_sec, 4),
+            recent_level_db=recent_level_db,
+            recent_peak_p99_db=recent_peak_p99_db,
         )

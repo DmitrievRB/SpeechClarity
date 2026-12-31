@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from speechclarity.config import DEFAULT_BANDS_HZ, RESULTS_DIR
+from speechclarity.config import DEFAULT_BANDS_HZ, DEFAULT_HEADPHONES_MODEL, RESULTS_DIR
 
 VoiceGender = Literal["male", "female"]
 EarChannel = Literal["left", "right", "binaural"]
@@ -58,7 +58,7 @@ class SessionSettings(BaseModel):
     separate_voice_staircases: bool = False
     bands_hz: list[int] = Field(default_factory=lambda: list(DEFAULT_BANDS_HZ))
     pink_noise_snr_db: float = 6.0
-    headphones_model: str = "Walker WBT-83"
+    headphones_model: str = DEFAULT_HEADPHONES_MODEL
 
 
 class DINTrial(BaseModel):
@@ -131,6 +131,7 @@ class HearingProfile(BaseModel):
 ACTIVE_ENHANCER_FILENAME = "active_enhancer.json"
 DEFAULT_ENHANCER_BANDS: tuple[int, ...] = tuple(DEFAULT_BANDS_HZ)
 EarSide = Literal["left", "right"]
+ScenarioMode = Literal["normal", "calls", "movies", "music"]
 
 
 def _default_eq_map() -> dict[int, float]:
@@ -161,7 +162,14 @@ class SoundEnhancerSettings(BaseModel):
     clarity: float = Field(default=0.0, ge=0.0, le=10.0)
     dynamic_boost: float = Field(default=0.0, ge=0.0, le=10.0)
     volume_db: float = Field(default=0.0, ge=-18.0, le=12.0)
-    headphones_model: str = "Walker WBT-83"
+    headphones_model: str = DEFAULT_HEADPHONES_MODEL
+    output_device_name: str | None = None
+    output_hostapi: str | None = None
+    onboarding_completed: bool = False
+    correction_strength_pct: int = Field(default=100, ge=0, le=150)
+    scenario: ScenarioMode = "normal"
+    preset_id: str | None = None
+    rnnoise_enabled: bool = False
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     # Optional raw measurements from the 4-step testing wizard (Stage 8).

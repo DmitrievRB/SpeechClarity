@@ -65,14 +65,15 @@ def _describe_eq(settings: SoundEnhancerSettings) -> str:
         return "Эквалайзер: ровный (0 дБ) — частотная коррекция не задана."
 
     low_avg = sum(left[b] + right[b] for b in (500, 1000)) / 4.0
-    high_avg = sum(left[b] + right[b] for b in (2000, 3000, 4000, 6000)) / 8.0
+    high_bands = (2000, 3000, 4000, 6000, 8000)
+    high_avg = sum(left[b] + right[b] for b in high_bands) / (2.0 * len(high_bands))
     max_asym = max(abs(left[b] - right[b]) for b in DEFAULT_BANDS_HZ)
     parts: list[str] = []
 
     if high_avg >= 1.5:
-        parts.append(f"подъём высоких частот (2–6 кГц, в среднем {high_avg:+.1f} дБ)")
+        parts.append(f"подъём высоких частот (2–8 кГц, в среднем {high_avg:+.1f} дБ)")
     elif high_avg <= -1.5:
-        parts.append(f"снижение высоких частот (2–6 кГц, в среднем {high_avg:+.1f} дБ)")
+        parts.append(f"снижение высоких частот (2–8 кГц, в среднем {high_avg:+.1f} дБ)")
 
     if low_avg >= 1.5:
         parts.append(f"подъём низких/средних (0.5–1 кГц, {low_avg:+.1f} дБ)")
@@ -191,7 +192,7 @@ def format_enhancer_summary(settings: SoundEnhancerSettings) -> str:
     if diff_line:
         lines.append(diff_line)
     else:
-        lines.append("Тест ещё не проводился — можно пройти 5-этапную настройку.")
+        lines.append("Тест ещё не проводился — можно пройти 4-этапную настройку.")
     return "\n".join(lines)
 
 
@@ -204,3 +205,32 @@ def format_applied_banner(settings: SoundEnhancerSettings) -> str:
         f"Динам. усиление {settings.dynamic_boost:.1f}, "
         f"Громкость {settings.volume_db:+.1f} дБ."
     )
+
+
+def describe_live_stream_status(
+    live_stream,
+    *,
+    hold_bypass_active: bool,
+    fallback_text: str,
+    cyan_color: str,
+    muted_color: str,
+    override: str | None = None,
+) -> tuple[str, str]:
+    """Return human-friendly (status_text, hex_color) for the main screen banner."""
+    if override:
+        return override, "#fcd34d"
+    if hold_bypass_active:
+        return "Сравнение: звучит оригинал без обработки", "#fcd34d"
+    if live_stream is None:
+        return fallback_text, muted_color
+    if getattr(live_stream, "device_lost", False):
+        return live_stream.last_error or "Наушники отключены — ожидаем подключение...", "#fcd34d"
+    if live_stream.is_running:
+        in_name = getattr(live_stream, "active_input_name", None) or "VB-Cable"
+        if live_stream.is_bypassed:
+            return f"{in_name} · Обычный звук (улучшение выкл)", muted_color
+        return f"{in_name} · Улучшение активно", cyan_color
+    if live_stream.using_fallback:
+        err = live_stream.last_error or fallback_text
+        return f"Безопасный режим: {err}", "#fcd34d"
+    return "На паузе", muted_color

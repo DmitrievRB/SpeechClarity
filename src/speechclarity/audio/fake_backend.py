@@ -40,7 +40,7 @@ class FakeAudioBackend:
             else [
                 AudioDeviceInfo(
                     index=0,
-                    name="Fake Output (Walker WBT-83)",
+                    name="Fake Output (Headphones)",
                     max_output_channels=2,
                     default_sample_rate=float(sample_rate_hz),
                 )

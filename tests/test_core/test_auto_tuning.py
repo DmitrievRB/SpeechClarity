@@ -171,3 +171,26 @@ def test_volume_comfort_staircase_refinement_clamps_and_rms(
         s_high.next_prompt()
         s_high.submit_response("louder")
     assert s_high.next_prompt().volume_db == pytest.approx(12.0)
+
+
+def test_clarity_dynamic_combined_ab_session(repo: StimulusRepository) -> None:
+    from speechclarity.core.auto_tuning import COMBINED_AB_PRESETS, ClarityDynamicABSession
+
+    backend = FakeAudioBackend()
+    session = ClarityDynamicABSession(
+        repo, _asymmetric_settings(), audio_backend=backend, seed=11
+    )
+    p0 = session.next_prompt()
+    assert p0.current_pair == COMBINED_AB_PRESETS[0]
+    assert p0.candidate_pair == COMBINED_AB_PRESETS[1]
+    assert session.play_variant("A", blocking=False).shape[1] == 2
+    assert session.play_variant("B", blocking=False).shape[1] == 2
+
+    # Advance once, then stop on "same"
+    assert session.submit_response(p0.higher_side) is None
+    p1 = session.next_prompt()
+    assert p1.current_pair == COMBINED_AB_PRESETS[1]
+    res = session.submit_response("same")
+    assert res is not None
+    assert (res.clarity, res.dynamic_boost) == COMBINED_AB_PRESETS[1]
+    assert res.rounds == 2

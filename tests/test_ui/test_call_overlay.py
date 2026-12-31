@@ -62,6 +62,7 @@ def test_overlay_flags_and_no_focus(qapp) -> None:
         overlay.quieter_button,
         overlay.louder_button,
         overlay.remeasure_button,
+        overlay.captions_button,
         overlay.close_button,
         overlay.enable_processing_button,
     ):
@@ -73,17 +74,21 @@ def test_overlay_statuses_trim_tooltip_and_buttons(qapp) -> None:
     overlay = CallAutoLevelOverlay()
     adjusts: list[float] = []
     remeasures = 0
+    captions = 0
     closes = 0
     enables = 0
     overlay.adjust_requested.connect(adjusts.append)
     overlay.remeasure_requested.connect(lambda: nonlocal_inc("r"))
+    overlay.captions_requested.connect(lambda: nonlocal_inc("cap"))
     overlay.close_requested.connect(lambda: nonlocal_inc("c"))
     overlay.enable_processing_requested.connect(lambda: nonlocal_inc("e"))
 
     def nonlocal_inc(kind: str) -> None:
-        nonlocal remeasures, closes, enables
+        nonlocal remeasures, captions, closes, enables
         if kind == "r":
             remeasures += 1
+        elif kind == "cap":
+            captions += 1
         elif kind == "c":
             closes += 1
         elif kind == "e":
@@ -109,10 +114,12 @@ def test_overlay_statuses_trim_tooltip_and_buttons(qapp) -> None:
             user_override=True,
         ),
         base_volume_db=-2.0,
+        detected_app="Zoom",
     )
     assert "Громкость подобрана" in overlay.status_label.text()
     assert overlay.trim_label.text() == "-1.5 дБ"
     tip = overlay.trim_label.toolTip()
+    assert "Приложение: Zoom" in tip
     assert "ограничено по пику" in tip
     assert "Зафиксировано вручную" in tip
     assert "-3.5 дБ" in tip
@@ -149,8 +156,10 @@ def test_overlay_statuses_trim_tooltip_and_buttons(qapp) -> None:
     assert adjusts == [-1.5, 1.5, 1.5, -1.5]
 
     overlay.remeasure_button.click()
+    overlay.captions_button.click()
     overlay.close_button.click()
     assert remeasures == 1
+    assert captions == 1
     assert closes == 1
 
     overlay.set_processing_enabled(False)

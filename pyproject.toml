@@ -25,7 +25,6 @@ tts = [
 ]
 gui = [
     "PySide6>=6.7",
-    "pyqtgraph>=0.13.7",
 ]
 dev = [
     "pytest>=8.2",
@@ -43,7 +42,6 @@ all = [
     "edge-tts>=6.1.12",
     "imageio-ffmpeg>=0.5.1",
     "PySide6>=6.7",
-    "pyqtgraph>=0.13.7",
 ]
 
 [project.scripts]

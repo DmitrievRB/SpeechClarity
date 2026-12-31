@@ -6,8 +6,15 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
+from pydantic import ValidationError
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from speechclarity.audio.call_detector import (
+    CallAutoDetector,
+    CallSessionProvider,
+    DetectedCallInfo,
+    WindowsCallSessionProvider,
+)
 from speechclarity.audio.live_stream import LiveAudioStream
 from speechclarity.config import RESULTS_DIR
 from speechclarity.core.call_auto_level import CallAutoLevelSession, CallSummary, TrimUpdate
@@ -21,13 +28,17 @@ from speechclarity.core.stimuli import StimulusRepository
 from speechclarity.domain.call_level import (
     CALL_AUTO_LEVEL_FILENAME,
     CallAutoLevelProfile,
+    TriggerFlow,
+    WatchedCallApp,
     load_call_level_profile,
 )
 from speechclarity.domain.models import SoundEnhancerSettings
 from speechclarity.ui.call_overlay import CallAutoLevelOverlay
 from speechclarity.ui.hotkey import HOTKEY_PRESETS, GlobalHotkeyManager
+from speechclarity.ui.live_captions import trigger_windows_live_captions
 
 POLL_INTERVAL_MS = 50
+AUTO_DETECT_INTERVAL_MS = 2000
 RETURN_RAMP_DURATION_MS = 350
 RETURN_RAMP_STEP_MS = 30
 
@@ -56,6 +67,11 @@ class CallModeController(QObject):
         enable_hotkeys: bool = True,
         hotkey_manager: GlobalHotkeyManager | None = None,
         ref_calculator: RefCalculator | None = None,
+        captions_launcher: Callable[[], bool] | None = None,
+        session_provider: CallSessionProvider | None = None,
+        enable_auto_detect: bool | None = None,
+        auto_detect_interval_ms: int = AUTO_DETECT_INTERVAL_MS,
+        auto_detect_confirm_polls: int = 2,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -69,8 +85,23 @@ class CallModeController(QObject):
             else self.results_dir / CALL_AUTO_LEVEL_FILENAME
         )
         self._ref_calculator: RefCalculator = ref_calculator or compute_reference_level_db
+        self._captions_launcher: Callable[[], bool] = (
+            captions_launcher or trigger_windows_live_captions
+        )
+        self._session_provider: CallSessionProvider = (
+            session_provider or WindowsCallSessionProvider()
+        )
+        self._detector = CallAutoDetector(confirm_polls=auto_detect_confirm_polls)
+        self._auto_detect_enabled = (
+            bool(enable_auto_detect)
+            if enable_auto_detect is not None
+            else bool(enable_hotkeys or session_provider is not None)
+        )
         self._closed = False
         self._active = False
+        self._call_source: str | None = None
+        self._detected_app: str | None = None
+        self._detected_process: str | None = None
         self._ring_cursor = 0
         self._last_update: TrimUpdate | None = None
         self._ramp_remaining_steps = 0
@@ -103,9 +134,14 @@ class CallModeController(QObject):
         self._return_timer.setInterval(RETURN_RAMP_STEP_MS)
         self._return_timer.timeout.connect(self._on_return_ramp_tick)
 
+        self._detect_timer = QTimer(self)
+        self._detect_timer.setInterval(max(100, int(auto_detect_interval_ms)))
+        self._detect_timer.timeout.connect(self.poll_call_detection)
+
         self.hotkey.triggered.connect(lambda: self.toggle_call(source="hotkey"))
         self.overlay.adjust_requested.connect(self.user_adjust)
         self.overlay.remeasure_requested.connect(self.remeasure)
+        self.overlay.captions_requested.connect(self.trigger_live_captions)
         self.overlay.close_requested.connect(
             lambda: self.end_call(immediate=False, reason="overlay_close")
         )
@@ -115,6 +151,7 @@ class CallModeController(QObject):
 
         if enable_hotkeys or hotkey_manager is not None:
             self.hotkey.register()
+        self._sync_auto_detect_timer()
 
     @property
     def is_active(self) -> bool:
@@ -139,6 +176,116 @@ class CallModeController(QObject):
         self.logger.set_enabled(flag)
         self.profile.save_json(self.profile_path)
         self.profile_changed.emit(self.profile)
+
+    def set_auto_detect_calls(self, enabled: bool) -> None:
+        """Enable or disable WASAPI auto-detection of active calls and persist in profile."""
+        flag = bool(enabled)
+        self.profile.auto_detect_calls = flag
+        if not flag:
+            self._detector.reset()
+        self._sync_auto_detect_timer()
+        self.profile.save_json(self.profile_path)
+        self.profile_changed.emit(self.profile)
+
+    def add_watched_app(
+        self,
+        process_name: str,
+        display_name: str | None = None,
+        trigger_flow: TriggerFlow = "capture",
+    ) -> bool:
+        """Add an application to the watched audio-stream list and persist profile."""
+        try:
+            app = WatchedCallApp(
+                process_name=process_name,
+                display_name=display_name or "",
+                trigger_flow=trigger_flow,
+            )
+        except (ValueError, ValidationError):
+            return False
+        if any(existing.process_name == app.process_name for existing in self.profile.watched_apps):
+            return False
+        self.profile.watched_apps.append(app)
+        self._sync_auto_detect_timer()
+        self.profile.save_json(self.profile_path)
+        self.profile_changed.emit(self.profile)
+        return True
+
+    def remove_watched_app(self, process_name: str) -> bool:
+        """Remove an application from the watched list; ends auto call if it was active."""
+        target = Path(process_name.strip()).name.lower()
+        before = len(self.profile.watched_apps)
+        self.profile.watched_apps = [
+            app for app in self.profile.watched_apps if app.process_name != target
+        ]
+        if len(self.profile.watched_apps) == before:
+            return False
+        if self._active and self._call_source == "auto" and self._detected_process == target:
+            self.end_call(immediate=False, reason="auto_ended")
+            self._detector.reset()
+        self._sync_auto_detect_timer()
+        self.profile.save_json(self.profile_path)
+        self.profile_changed.emit(self.profile)
+        return True
+
+    def set_watched_app_flow(self, process_name: str, trigger_flow: TriggerFlow) -> bool:
+        """Update trigger_flow ('capture' or 'any') for a watched application."""
+        target = Path(process_name.strip()).name.lower()
+        for app in self.profile.watched_apps:
+            if app.process_name == target:
+                if app.trigger_flow == trigger_flow:
+                    return False
+                app.trigger_flow = trigger_flow
+                self.profile.save_json(self.profile_path)
+                self.profile_changed.emit(self.profile)
+                return True
+        return False
+
+    def list_available_audio_apps(self) -> list[str]:
+        """Return audio-mixer process names not yet present in watched_apps."""
+        watched = {app.process_name.lower() for app in self.profile.watched_apps}
+        return [
+            name
+            for name in self._session_provider.list_audio_processes()
+            if Path(name.strip()).name.lower() not in watched
+        ]
+
+    def trigger_live_captions(self) -> bool:
+        """Toggle Windows Live Captions (Win+Ctrl+L)."""
+        return bool(self._captions_launcher())
+
+    def _sync_auto_detect_timer(self) -> None:
+        should_run = (
+            not self._closed
+            and self._auto_detect_enabled
+            and self.profile.auto_detect_calls
+            and bool(self.profile.watched_apps)
+        )
+        if should_run:
+            if not self._detect_timer.isActive():
+                self._detect_timer.start()
+        elif self._detect_timer.isActive():
+            self._detect_timer.stop()
+
+    def poll_call_detection(self) -> DetectedCallInfo | None:
+        """Check active WASAPI sessions once and auto-start or auto-end call mode."""
+        if self._closed or not self.profile.auto_detect_calls or not self.profile.watched_apps:
+            self._detector.reset()
+            return None
+        action, detected = self._detector.step(
+            self._session_provider.list_active_sessions(),
+            self.profile.watched_apps,
+            is_call_active=self._active,
+            call_source=self._call_source,
+        )
+        if action == "start" and detected is not None:
+            self.start_call(
+                source="auto",
+                detected_app=detected.app_name,
+                detected_process=detected.process_name,
+            )
+        elif action == "end":
+            self.end_call(immediate=False, reason="auto_ended")
+        return detected
 
     def set_repository(self, repository: StimulusRepository | None) -> None:
         self.repository = repository
@@ -182,7 +329,13 @@ class CallModeController(QObject):
         else:
             self.start_call(source=source)
 
-    def start_call(self, *, source: str = "manual") -> TrimUpdate | None:
+    def start_call(
+        self,
+        *,
+        source: str = "manual",
+        detected_app: str | None = None,
+        detected_process: str | None = None,
+    ) -> TrimUpdate | None:
         """Start call auto-leveling, enable metering, show overlay without stealing focus."""
         if self._closed:
             return None
@@ -196,6 +349,11 @@ class CallModeController(QObject):
         update = self.session.start_call(base_volume_db)
         self._last_update = update
         self._active = True
+        self._call_source = source
+        self._detected_app = detected_app
+        self._detected_process = (
+            Path(detected_process.strip()).name.lower() if detected_process else None
+        )
         self._reset_ring_cursor()
 
         processing = self._is_processing_enabled()
@@ -217,7 +375,10 @@ class CallModeController(QObject):
         self._poll_timer.start()
         self.overlay.set_collapsed(False)
         self.overlay.apply_update(
-            update, base_volume_db=base_volume_db, processing_enabled=processing
+            update,
+            base_volume_db=base_volume_db,
+            processing_enabled=processing,
+            detected_app=self._detected_app,
         )
         self.overlay.restore_position(self.profile.overlay_pos)
         self.overlay.show()
@@ -241,6 +402,7 @@ class CallModeController(QObject):
                     self._last_update,
                     base_volume_db=self._base_volume_db(),
                     processing_enabled=False,
+                    detected_app=self._detected_app,
                 )
             return self._last_update
 
@@ -257,7 +419,10 @@ class CallModeController(QObject):
             self.logger.log_poll(batch, update, overrun=overrun)
             stream.set_call_trim_db(update.target_trim_db)
             self.overlay.apply_update(
-                update, base_volume_db=self._base_volume_db(), processing_enabled=True
+                update,
+                base_volume_db=self._base_volume_db(),
+                processing_enabled=True,
+                detected_app=self._detected_app,
             )
         return self._last_update
 
@@ -274,6 +439,7 @@ class CallModeController(QObject):
             update,
             base_volume_db=self._base_volume_db(),
             processing_enabled=self._is_processing_enabled(),
+            detected_app=self._detected_app,
         )
         return update
 
@@ -294,6 +460,7 @@ class CallModeController(QObject):
             update,
             base_volume_db=self._base_volume_db(),
             processing_enabled=self._is_processing_enabled(),
+            detected_app=self._detected_app,
         )
         return update
 
@@ -316,6 +483,7 @@ class CallModeController(QObject):
                 self._last_update,
                 base_volume_db=self._base_volume_db(),
                 processing_enabled=processing,
+                detected_app=self._detected_app,
             )
 
     def end_call(self, *, immediate: bool = False, reason: str = "manual") -> CallSummary | None:
@@ -332,11 +500,16 @@ class CallModeController(QObject):
         if self.live_stream is not None:
             self.live_stream.set_metering_enabled(False)
 
+        if self._call_source == "auto" and reason not in ("auto_ended", "shutdown"):
+            self._detector.suppress_active_auto_call()
         start_trim = float(self.session.current_trim_db)
         bias_before = float(self.profile.bias_db)
         summary = self.session.end_call()
         self.logger.end_call(reason=reason, summary=summary, bias_before=bias_before)
         self._active = False
+        self._call_source = None
+        self._detected_app = None
+        self._detected_process = None
         self._last_update = None
         self._last_processing_enabled = None
         self.profile.save_json(self.profile_path)
@@ -438,6 +611,7 @@ class CallModeController(QObject):
     def shutdown(self) -> None:
         """Stop timers, end active call with immediate trim reset, and release hotkey."""
         self._closed = True
+        self._detect_timer.stop()
         self.end_call(immediate=True, reason="shutdown")
         self.hotkey.unregister()
         self.overlay.hide()

@@ -101,8 +101,8 @@ def test_volume_db_and_extreme_settings_respect_ceiling() -> None:
 
     extreme = SoundEnhancerSettings(
         enabled=True,
-        eq_left_db={b: 12.0 for b in (500, 1000, 2000, 3000, 4000, 6000)},
-        eq_right_db={b: 12.0 for b in (500, 1000, 2000, 3000, 4000, 6000)},
+        eq_left_db={b: 12.0 for b in (500, 1000, 2000, 3000, 4000, 6000, 8000)},
+        eq_right_db={b: 12.0 for b in (500, 1000, 2000, 3000, 4000, 6000, 8000)},
         clarity=10.0,
         dynamic_boost=10.0,
         volume_db=12.0,
@@ -199,8 +199,8 @@ def test_wdrc_noise_floor_does_not_boost_near_silence() -> None:
 def test_auto_headroom_prevents_combined_eq_clarity_overload() -> None:
     settings = SoundEnhancerSettings(
         enabled=True,
-        eq_left_db={b: 12.0 for b in (500, 1000, 2000, 3000, 4000, 6000)},
-        eq_right_db={b: 12.0 for b in (500, 1000, 2000, 3000, 4000, 6000)},
+        eq_left_db={b: 12.0 for b in (500, 1000, 2000, 3000, 4000, 6000, 8000)},
+        eq_right_db={b: 12.0 for b in (500, 1000, 2000, 3000, 4000, 6000, 8000)},
         clarity=10.0,
     )
     processor = EnhancerProcessor(settings=settings, sample_rate_hz=SAMPLE_RATE_HZ)
@@ -367,4 +367,19 @@ def test_enhancer_processor_concurrent_updates_are_thread_safe() -> None:
         assert not thread.is_alive()
 
     assert errors == []
+
+
+def test_separate_lr_eq_processes_8khz_band_independently() -> None:
+    tone = _sine(8000.0, 0.3, amp=0.15)
+    stereo = np.column_stack((tone, tone))
+    settings = SoundEnhancerSettings(
+        enabled=True,
+        eq_left_db={8000: 7.0},
+        eq_right_db={8000: -7.0},
+    )
+    out = apply_enhancer(stereo, settings, sample_rate_hz=SAMPLE_RATE_HZ)
+    skip = SAMPLE_RATE_HZ // 20
+    in_rms = compute_rms(tone[skip:])
+    assert _db(compute_rms(out[skip:, 0]) / in_rms) == pytest.approx(7.0, abs=0.6)
+    assert _db(compute_rms(out[skip:, 1]) / in_rms) == pytest.approx(-7.0, abs=0.6)
 

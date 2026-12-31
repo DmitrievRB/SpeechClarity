@@ -275,20 +275,20 @@ def test_main_window_wizard_power_off_details_and_tray(qapp, tmp_path: Path) -> 
         audio_backend=FakeAudioBackend(),
         live_stream=stream,
         results_dir=tmp_path,
-        start_view="sound_control",
         enable_tray=True,
         enable_hotkeys=False,
         initial_enhancer_state=(settings, True, None),
     )
 
-    assert window.tray_call_action is not None
-    assert window.tray_call_action.text() == "Звонок (Win + ~/ё)"
+    assert window.tray is not None
+    assert window.tray.call_action is not None
+    assert window.tray.call_action.text() == "Звонок (Win + ~/ё)"
 
     # Details card switches hotkey preset, persists it, and updates tray text
     window.open_details_view()
     assert window.details_view.call_hotkey_combo.currentText() == "Win + ~/ё"
     window.details_view.call_hotkey_combo.setCurrentText("Ctrl + Alt + ~/ё")
-    assert window.tray_call_action.text() == "Звонок (Ctrl + Alt + ~/ё)"
+    assert window.tray.call_action.text() == "Звонок (Ctrl + Alt + ~/ё)"
     saved_profile = CallAutoLevelProfile.model_validate_json(
         (tmp_path / CALL_AUTO_LEVEL_FILENAME).read_text(encoding="utf-8")
     )
@@ -403,7 +403,6 @@ def test_controller_diagnostic_logging_and_details_toggle(qapp, tmp_path: Path) 
         audio_backend=FakeAudioBackend(),
         live_stream=stream,
         results_dir=tmp_path,
-        start_view="sound_control",
         enable_tray=False,
         enable_hotkeys=False,
         initial_enhancer_state=(settings, True, None),

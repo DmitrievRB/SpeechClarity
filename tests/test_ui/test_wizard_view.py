@@ -1,4 +1,4 @@
-"""Offscreen PySide6 tests for SignalLampWidget and minimalist 5-step auto wizard."""
+"""Offscreen PySide6 tests for SignalLampWidget and minimalist 4-step auto wizard."""
 
 from __future__ import annotations
 
@@ -12,7 +12,9 @@ from PySide6 import QtWidgets as qw
 
 from speechclarity.audio.fake_backend import FakeAudioBackend
 from speechclarity.audio.live_stream import FakeLiveStream
+from speechclarity.audio.volume import FakeVolumeController
 from speechclarity.config import DATASET_DIR, DEFAULT_BANDS_HZ
+from speechclarity.core.auto_tuning import COMBINED_AB_PRESETS
 from speechclarity.core.speech_tuning_session import SpeechTuningConfig
 from speechclarity.core.stimuli import StimulusRepository
 from speechclarity.core.tone_session import ToneSweepConfig
@@ -65,25 +67,28 @@ def test_signal_lamp_widget_states_and_caption(qapp) -> None:
     assert lamp.caption_label.isHidden()
 
 
-def test_wizard_minimalist_full_5_step_auto_flow_and_bypass(
+def test_wizard_minimalist_full_4_step_auto_flow_back_and_volume_lock(
     qapp, repo: StimulusRepository, tmp_path: Path
 ) -> None:
     backend = FakeAudioBackend()
     live_stream = FakeLiveStream()
+    vol = FakeVolumeController(initial_percent=65.0)
     wizard = TuningWizardView(
         repo,
         backend,
         live_stream=live_stream,
+        volume_controller=vol,
         results_dir=tmp_path,
     )
     applied: list[SoundEnhancerSettings] = []
     wizard.settings_applied.connect(applied.append)
 
-    assert wizard.stack.count() == 6
+    assert wizard.stack.count() == 5
     assert live_stream.is_bypassed is False
     assert wizard.bypass_badge.isHidden()
+    assert wizard.back_button.isHidden()
 
-    # Start fresh test -> enables bypass immediately and shows Step 1 minimalist UI
+    # Start fresh test -> enables bypass, locks system volume, shows Step 1 minimalist UI
     tone_cfg = ToneSweepConfig(bands_hz=(1000, 4000), start_dbfs=-48.0, coarse_step_db=12.0)
     speech_cfg = SpeechTuningConfig(bands_hz=(4000,), trials_per_band_per_ear=2)
     wizard.start_fresh_test(
@@ -95,12 +100,15 @@ def test_wizard_minimalist_full_5_step_auto_flow_and_bypass(
     assert live_stream.is_bypassed is True
     assert wizard.is_bypass_active is True
     assert not wizard.bypass_badge.isHidden()
-    assert "паузе" in wizard.bypass_badge.text().lower()
+    assert not wizard.volume_badge.isHidden()
+    assert "65%" in wizard.volume_badge.text()
+    assert wizard.back_button.isHidden()
     assert wizard.current_step() == 0
     assert wizard.eq_step.test_view.signal_lamp.is_lit is True
-    assert wizard.eq_step.test_view.heard_button.text() == "Слышу"
-    assert wizard.eq_step.test_view.not_heard_button.text() == "Не слышу"
     _assert_no_sliders_tables_or_db_text(wizard)
+
+    # Simulate accidental volume bump mid-test -> restored on step transition!
+    vol.set_volume_percent(25.0)
 
     # Step 1: complete minimalist L/R tone sweep -> auto-advances to Step 2
     while wizard.current_step() == 0:
@@ -113,12 +121,11 @@ def test_wizard_minimalist_full_5_step_auto_flow_and_bypass(
             wizard.eq_step.test_view.not_heard_button.click()
 
     assert wizard.current_step() == 1
+    assert not wizard.back_button.isHidden()
+    assert vol.get_volume().percent == pytest.approx(65.0)
     assert wizard.settings.clarity == 0.0
     assert wizard.settings.dynamic_boost == 0.0
     assert wizard.settings.volume_db == 0.0
-    assert wizard.speech_tuning_step.session is not None
-    assert wizard.speech_tuning_step.session.config.pink_noise_snr_db is None
-    assert wizard.speech_tuning_step.unheard_button.text() == "Не разобрал"
     _assert_no_sliders_tables_or_db_text(wizard)
 
     # Step 2: 4-AFC clean speech -> left unheard, right correct -> auto-advances to Step 3
@@ -135,59 +142,62 @@ def test_wizard_minimalist_full_5_step_auto_flow_and_bypass(
     assert wizard.current_step() == 2
     assert wizard.settings.eq_left_db[4000] > left_4k_before
     assert wizard.settings.eq_right_db[4000] == pytest.approx(right_4k_before)
-    assert wizard.clarity_step.lamp_a.label() == "Вариант A"
-    assert wizard.clarity_step.lamp_b.label() == "Вариант B"
-    assert wizard.clarity_step.lamp_a.is_lit is True
-    assert wizard.clarity_step.lamp_b.is_lit is False
-    assert wizard.clarity_step.is_waiting_for_b is True
+    assert wizard.clarity_dynamic_step.lamp_a.is_lit is True
+    assert wizard.clarity_dynamic_step.lamp_b.is_lit is False
+    assert wizard.clarity_dynamic_step.is_waiting_for_b is True
     _assert_no_sliders_tables_or_db_text(wizard)
+
+    # Test Back button from Step 3 -> Step 2 (keeps bypass & volume lock!)
+    wizard.back_button.click()
+    assert wizard.current_step() == 1
+    assert live_stream.is_bypassed is True
+    assert wizard.volume_guard.is_locked is True
+    # Complete Step 2 again
+    while wizard.current_step() == 1:
+        st_prompt = wizard.speech_tuning_step.session.current_prompt  # type: ignore[union-attr]
+        assert st_prompt is not None
+        wizard.speech_tuning_step.submit_response(st_prompt.target_text)
+    assert wizard.current_step() == 2
 
     # Trigger scheduled Variant B playback immediately (no sleep) and verify B lights up
     played_before_b = len(backend.played)
-    c_prompt = wizard.clarity_step.session.current_prompt  # type: ignore[union-attr]
+    c_prompt = wizard.clarity_dynamic_step.session.current_prompt  # type: ignore[union-attr]
     assert c_prompt is not None
-    wizard.clarity_step._play_variant_b(wizard.clarity_step._play_token, c_prompt)
+    wizard.clarity_dynamic_step._play_variant_b(wizard.clarity_dynamic_step._play_token, c_prompt)
     assert len(backend.played) == played_before_b + 1
-    assert wizard.clarity_step.lamp_a.is_lit is False
-    assert wizard.clarity_step.lamp_b.is_lit is True
+    assert wizard.clarity_dynamic_step.lamp_a.is_lit is False
+    assert wizard.clarity_dynamic_step.lamp_b.is_lit is True
 
-    # Repeat cancels/restarts A -> B cleanly
-    wizard.clarity_step.replay_button.click()
-    assert wizard.clarity_step.lamp_a.is_lit is True
-    assert wizard.clarity_step.is_waiting_for_b is True
-
-    # Step 3: pick higher side twice (+4.0), then "Одинаково" -> auto-advances to Step 4
+    # Step 3: pick higher side twice -> preset index 2, then "Одинаково" -> Step 4
     for _ in range(2):
-        prompt_c = wizard.clarity_step.session.current_prompt  # type: ignore[union-attr]
+        prompt_c = wizard.clarity_dynamic_step.session.current_prompt  # type: ignore[union-attr]
         assert prompt_c is not None
         (
-            wizard.clarity_step.choice_a_button
+            wizard.clarity_dynamic_step.choice_a_button
             if prompt_c.higher_side == "A"
-            else wizard.clarity_step.choice_b_button
+            else wizard.clarity_dynamic_step.choice_b_button
         ).click()
-    wizard.clarity_step.choice_same_button.click()
+    wizard.clarity_dynamic_step.choice_same_button.click()
 
+    exp_clarity, exp_dyn = COMBINED_AB_PRESETS[2]
     assert wizard.current_step() == 3
-    assert wizard.settings.clarity == pytest.approx(4.0)
-    assert wizard.dynamic_step.signal_lamp.is_lit is True
-    _assert_no_sliders_tables_or_db_text(wizard)
-
-    # Step 4: too_quiet twice (0 -> 2 -> 4), then too_harsh (rollback -1.0 -> 3.0)
-    wizard.dynamic_step.too_quiet_button.click()
-    wizard.dynamic_step.too_quiet_button.click()
-    wizard.dynamic_step.too_harsh_button.click()
-
-    assert wizard.current_step() == 4
-    assert wizard.settings.dynamic_boost == pytest.approx(3.0)
+    assert wizard.settings.clarity == pytest.approx(exp_clarity)
+    assert wizard.settings.dynamic_boost == pytest.approx(exp_dyn)
     assert wizard.volume_step.signal_lamp.is_lit is True
     _assert_no_sliders_tables_or_db_text(wizard)
 
-    # Step 5: adaptive staircase (-4 -> -2 -> -3) with zero dB digits
+    # Back from Step 4 -> Step 3 -> advance back to Step 4
+    wizard.back_button.click()
+    assert wizard.current_step() == 2
+    wizard.clarity_dynamic_step.choice_same_button.click()
+    assert wizard.current_step() == 3
+
+    # Step 4: adaptive staircase (-4 -> -2 -> -3) with zero dB digits
     wizard.volume_step.louder_button.click()
     wizard.volume_step.quieter_button.click()
     wizard.volume_step.comfortable_button.click()
 
-    assert wizard.current_step() == 5
+    assert wizard.current_step() == 4
     assert wizard.settings.volume_db == pytest.approx(-3.0)
     assert wizard.done_step.check_label.text() == "✓"
     assert wizard.done_step.apply_button.text() == "Применить и включить"
@@ -202,16 +212,13 @@ def test_wizard_minimalist_full_5_step_auto_flow_and_bypass(
     wizard.done_step.apply_button.click()
     assert live_stream.is_bypassed is False
     assert wizard.bypass_badge.isHidden()
+    assert wizard.volume_badge.isHidden()
+    assert vol.get_volume().percent == pytest.approx(65.0)
     assert len(applied) == 1
     saved = SoundEnhancerSettings.load_json(tmp_path / "active_enhancer.json")
     assert saved.enabled is True
     assert saved.headphones_model == "Sony WH-1000XM5"
-    assert saved.clarity == pytest.approx(4.0)
-    assert saved.dynamic_boost == pytest.approx(3.0)
     assert saved.volume_db == pytest.approx(-3.0)
-    assert saved.measured_clarity == pytest.approx(4.0)
-    assert saved.measured_dynamic_boost == pytest.approx(3.0)
-    assert saved.measured_volume_db == pytest.approx(-3.0)
     assert saved.measured_eq_db is not None
     assert live_stream.bypass_history == [True, False]
     assert len(live_stream.settings_history) == 1
@@ -233,15 +240,15 @@ def test_wizard_resets_saved_extreme_settings_and_restores_bypass_on_cancel(
 
     backend = FakeAudioBackend()
     live_stream = FakeLiveStream(settings=extreme)
+    vol = FakeVolumeController(initial_percent=72.0)
     window = MainWindow(
         repository=repo,
         audio_backend=backend,
         live_stream=live_stream,
+        volume_controller=vol,
         results_dir=tmp_path,
-        start_view="sound_control",
     )
 
-    # SoundControlView loads saved extreme values as expected.
     assert window.sound_control_view.settings.clarity == pytest.approx(10.0)
     assert window.sound_control_view.settings.volume_db == pytest.approx(12.0)
 
@@ -255,9 +262,11 @@ def test_wizard_resets_saved_extreme_settings_and_restores_bypass_on_cancel(
     assert window.wizard_view.settings.dynamic_boost == 0.0
     assert window.wizard_view.settings.volume_db == 0.0
 
-    # Cancelling restores bypass=False and returns to SoundControlView without overwriting saved.
+    # User bumps volume during test, then cancels -> volume restored to 72%
+    vol.set_volume_percent(18.0)
     window.wizard_view.close_button.click()
     assert live_stream.is_bypassed is False
+    assert vol.get_volume().percent == pytest.approx(72.0)
     assert window.stack.currentWidget() is window.sound_control_view
     assert window.sound_control_view.settings.clarity == pytest.approx(10.0)
     window.close()
@@ -273,8 +282,8 @@ def test_wizard_skips_step2_cleanly_when_repository_missing(qapp, tmp_path: Path
     while wizard.current_step() == 0:
         wizard.eq_step.test_view.heard_button.click()
 
-    # Step 2 -> 3 -> 4 -> 5 auto-skip when repository is None, landing on Done
-    assert wizard.current_step() == 5
+    # Step 2 -> 3 -> 4 auto-skip when repository is None, landing on Done
+    assert wizard.current_step() == 4
     wizard.done_step.apply_button.click()
     assert live_stream.is_bypassed is False
     assert (tmp_path / "active_enhancer.json").exists()

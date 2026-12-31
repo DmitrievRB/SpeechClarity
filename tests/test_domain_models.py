@@ -178,6 +178,8 @@ def test_sound_enhancer_settings_defaults_and_json_persistence(tmp_path: Path) -
     assert settings.measured_clarity is None
     assert settings.measured_dynamic_boost is None
     assert settings.measured_volume_db is None
+    assert settings.output_device_name is None
+    assert settings.output_hostapi is None
 
     custom = SoundEnhancerSettings(
         enabled=True,
@@ -187,6 +189,8 @@ def test_sound_enhancer_settings_defaults_and_json_persistence(tmp_path: Path) -
         dynamic_boost=4.0,
         volume_db=-3.0,
         headphones_model="Sony WH-1000XM5",
+        output_device_name="Динамики (Sony WH-1000XM5)",
+        output_hostapi="Windows WASAPI",
         measured_clarity=5.0,
         measured_dynamic_boost=3.5,
         measured_volume_db=-2.0,
@@ -206,7 +210,7 @@ def test_sound_enhancer_settings_defaults_and_json_persistence(tmp_path: Path) -
     [
         {"eq_left_db": {4000: 12.5}},
         {"eq_right_db": {500: -12.5}},
-        {"eq_left_db": {8000: 2.0}},
+        {"eq_left_db": {12000: 2.0}},
         {"clarity": -0.1},
         {"clarity": 10.5},
         {"dynamic_boost": -1.0},
@@ -267,3 +271,31 @@ def test_sound_enhancer_settings_from_hearing_profile_clamps_and_averages() -> N
     assert settings.eq_left_db[500] == 0.0
     assert settings.measured_eq_db is not None
     assert settings.measured_eq_db["left"][4000] == pytest.approx(6.0)
+    assert 8000 in settings.eq_left_db and settings.eq_left_db[8000] == 0.0
+
+
+def test_sound_enhancer_settings_migrates_legacy_6_band_json(tmp_path: Path) -> None:
+    legacy_json = """
+    {
+      "enabled": true,
+      "eq_left_db": {"500": -1.0, "1000": 0.0, "2000": 2.0, "3000": 3.0, "4000": 5.0, "6000": 6.0},
+      "eq_right_db": {"500": 0.0, "1000": 0.5, "2000": 1.0, "3000": 2.0, "4000": 3.0, "6000": 4.0},
+      "clarity": 4.0,
+      "dynamic_boost": 3.0,
+      "volume_db": -1.0,
+      "measured_eq_db": {
+        "left": {"500": -1.0, "1000": 0.0, "2000": 2.0, "3000": 3.0, "4000": 5.0, "6000": 6.0},
+        "right": {"500": 0.0, "1000": 0.5, "2000": 1.0, "3000": 2.0, "4000": 3.0, "6000": 4.0}
+      }
+    }
+    """
+    path = tmp_path / "legacy_active_enhancer.json"
+    path.write_text(legacy_json, encoding="utf-8")
+    loaded = SoundEnhancerSettings.load_json(path)
+    assert tuple(loaded.eq_left_db.keys()) == tuple(DEFAULT_BANDS_HZ)
+    assert loaded.eq_left_db[6000] == pytest.approx(6.0)
+    assert loaded.eq_left_db[8000] == pytest.approx(0.0)
+    assert loaded.eq_right_db[8000] == pytest.approx(0.0)
+    assert loaded.measured_eq_db is not None
+    assert loaded.measured_eq_db["left"][8000] == pytest.approx(0.0)
+    assert loaded.measured_eq_db["right"][6000] == pytest.approx(4.0)

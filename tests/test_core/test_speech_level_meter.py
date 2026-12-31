@@ -179,3 +179,54 @@ def test_low_frequency_male_speech_detected_by_widened_band(carrier_hz: float) -
     snap = meter.snapshot()
     assert snap.active_sec >= 3.5
     assert snap.active_level_db is not None
+
+
+def test_mid_speech_start_does_not_pollute_noise_floor() -> None:
+    meter = SpeechLevelMeter()
+    dt = 0.02
+    n = 150  # 3.0 s total, starting directly with modulated loud speech.
+    energies = np.array(
+        [10.0 ** ((-18.0 if (i // 5) % 2 == 0 else -30.0) / 10.0) for i in range(n)],
+        dtype=np.float32,
+    )
+    batch = BlockFeatures(
+        pre_energy=energies,
+        speech_band_energy=energies * 0.6,
+        post_energy=energies,
+        post_peak=np.sqrt(energies * 2.0).astype(np.float32),
+        dt_sec=np.full(n, dt, dtype=np.float32),
+    )
+    snap = meter.push(batch)
+    assert snap.active_sec >= 1.5
+    assert snap.post_noise_db <= -60.0
+
+
+def test_steady_background_noise_calibrates_noise_floor() -> None:
+    meter = SpeechLevelMeter()
+    dt = 0.02
+    n_noise = 120  # 2.4 s of steady -48 dBFS background noise (std == 0 < 3.5 dB).
+    noise_e = 10.0 ** (-48.0 / 10.0)
+    noise_batch = BlockFeatures(
+        pre_energy=np.full(n_noise, noise_e, dtype=np.float32),
+        speech_band_energy=np.full(n_noise, noise_e * 0.5, dtype=np.float32),
+        post_energy=np.full(n_noise, noise_e, dtype=np.float32),
+        post_peak=np.full(n_noise, math.sqrt(noise_e * 2.0), dtype=np.float32),
+        dt_sec=np.full(n_noise, dt, dtype=np.float32),
+    )
+    snap = meter.push(noise_batch)
+    assert snap.active_sec == 0.0
+    assert -51.0 <= snap.post_noise_db <= -45.0
+
+    # Steady loud tone/vowel (> -35 dBFS) must not pollute the noise floor.
+    loud_meter = SpeechLevelMeter()
+    n_loud = 80  # 1.6 s
+    loud_e = 10.0 ** (-20.0 / 10.0)
+    loud_batch = BlockFeatures(
+        pre_energy=np.full(n_loud, loud_e, dtype=np.float32),
+        speech_band_energy=np.full(n_loud, loud_e * 0.5, dtype=np.float32),
+        post_energy=np.full(n_loud, loud_e, dtype=np.float32),
+        post_peak=np.full(n_loud, math.sqrt(loud_e * 2.0), dtype=np.float32),
+        dt_sec=np.full(n_loud, dt, dtype=np.float32),
+    )
+    loud_snap = loud_meter.push(loud_batch)
+    assert loud_snap.post_noise_db <= -60.0

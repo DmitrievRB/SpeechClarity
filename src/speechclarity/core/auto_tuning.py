@@ -444,3 +444,140 @@ class VolumeComfortSession:
             max(self.min_db, min(self.max_db, self.current_db + direction * self.step_db)), 2
         )
         return None
+
+
+COMBINED_AB_PRESETS: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0),
+    (2.5, 2.0),
+    (5.0, 4.0),
+    (7.5, 6.0),
+    (9.5, 8.0),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ClarityDynamicABPrompt:
+    """Single blind A/B comparison tuning clarity and dynamic boost together."""
+
+    round_index: int
+    current_pair: tuple[float, float]
+    candidate_pair: tuple[float, float]
+    higher_side: ABSide
+    stimulus_id: str
+    audio_a: np.ndarray
+    audio_b: np.ndarray
+    sample_rate_hz: int
+
+
+@dataclass(frozen=True, slots=True)
+class ClarityDynamicABResult:
+    """Final result of combined clarity + dynamic boost A/B comparison."""
+
+    clarity: float
+    dynamic_boost: float
+    rounds: int
+
+
+class ClarityDynamicABSession:
+    """Short blind A/B comparison stepping clarity and dynamic boost jointly."""
+
+    def __init__(
+        self,
+        repository: StimulusRepository,
+        base_settings: SoundEnhancerSettings,
+        *,
+        presets: tuple[tuple[float, float], ...] = COMBINED_AB_PRESETS,
+        audio_backend: AudioBackend | None = None,
+        seed: int = 42,
+    ) -> None:
+        if len(presets) < 2:
+            raise ValueError("Need at least 2 combined presets for A/B comparison")
+        self.repository = repository
+        self.base_settings = base_settings.model_copy(deep=True)
+        self.presets = presets
+        self.audio_backend = audio_backend
+        self.rng = np.random.default_rng(seed)
+        self._pool = _select_alternating_pool(repository, include_sibilants=True)
+        if not self._pool:
+            raise ValueError("Repository contains no stimuli for combined A/B tuning")
+        self._preset_index = 0
+        self.rounds = 0
+        self._current_prompt: ClarityDynamicABPrompt | None = None
+        self.result: ClarityDynamicABResult | None = None
+
+    @property
+    def is_finished(self) -> bool:
+        return self.result is not None
+
+    @property
+    def current_prompt(self) -> ClarityDynamicABPrompt | None:
+        return self._current_prompt
+
+    def next_prompt(self) -> ClarityDynamicABPrompt:
+        if self.result is not None:
+            raise RuntimeError("Combined A/B session is already finished")
+        if self._current_prompt is not None:
+            return self._current_prompt
+        sr = self.repository.sample_rate_hz or SAMPLE_RATE_HZ
+        stim = self._pool[self.rounds % len(self._pool)]
+        dyn_mono = _build_dynamic_mono(self.repository.load_audio(stim.id), sr)
+        stereo_in = _prepare_stereo(dyn_mono, sr)
+        baseline = self._render_pair(stereo_in, self.presets[0], sr, ref=None)
+        cur_pair = self.presets[self._preset_index]
+        cand_pair = self.presets[min(self._preset_index + 1, len(self.presets) - 1)]
+        cur_audio = self._render_pair(stereo_in, cur_pair, sr, ref=baseline)
+        cand_audio = self._render_pair(stereo_in, cand_pair, sr, ref=baseline)
+        higher_side: ABSide = "A" if int(self.rng.integers(0, 2)) == 0 else "B"
+        audio_a, audio_b = (
+            (cand_audio, cur_audio) if higher_side == "A" else (cur_audio, cand_audio)
+        )
+        self._current_prompt = ClarityDynamicABPrompt(
+            round_index=self.rounds,
+            current_pair=cur_pair,
+            candidate_pair=cand_pair,
+            higher_side=higher_side,
+            stimulus_id=stim.id,
+            audio_a=audio_a,
+            audio_b=audio_b,
+            sample_rate_hz=sr,
+        )
+        return self._current_prompt
+
+    def play_variant(self, side: ABSide, *, blocking: bool = False) -> np.ndarray:
+        prompt = self.next_prompt()
+        audio = prompt.audio_a if side == "A" else prompt.audio_b
+        if self.audio_backend is not None:
+            self.audio_backend.play(audio, sample_rate_hz=prompt.sample_rate_hz, blocking=blocking)
+        return audio
+
+    def submit_response(self, choice: ClarityChoice) -> ClarityDynamicABResult | None:
+        if self._current_prompt is None:
+            raise RuntimeError("No active combined A/B prompt; call next_prompt() first")
+        prompt = self._current_prompt
+        self._current_prompt = None
+        self.rounds += 1
+        if choice == prompt.higher_side:
+            self._preset_index = min(self._preset_index + 1, len(self.presets) - 1)
+            if self._preset_index >= len(self.presets) - 1:
+                c, d = self.presets[self._preset_index]
+                self.result = ClarityDynamicABResult(clarity=c, dynamic_boost=d, rounds=self.rounds)
+                return self.result
+            return None
+        c, d = self.presets[self._preset_index]
+        self.result = ClarityDynamicABResult(clarity=c, dynamic_boost=d, rounds=self.rounds)
+        return self.result
+
+    def _render_pair(
+        self,
+        stereo_in: np.ndarray,
+        pair: tuple[float, float],
+        sr: int,
+        *,
+        ref: np.ndarray | None,
+    ) -> np.ndarray:
+        clarity, dyn = pair
+        cfg = self.base_settings.model_copy(
+            update={"enabled": True, "clarity": clarity, "dynamic_boost": dyn, "volume_db": 0.0}
+        )
+        rendered = apply_enhancer(stereo_in, cfg, sample_rate_hz=sr)
+        return _match_midband(rendered, ref if ref is not None else stereo_in, sr)

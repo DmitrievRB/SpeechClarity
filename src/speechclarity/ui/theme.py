@@ -23,8 +23,8 @@ CYAN_SOFT_TEXT = "#a5f3fc"
 TEAL = "#2dd4bf"
 TEAL_DARK = "#042f2e"
 
-TEXT = "#e2e8f0"
-TEXT_MUTED = "#94a3b8"
+TEXT = "#f1f5f9"
+TEXT_MUTED = "#cbd5e1"
 DANGER = "#fb7185"
 DANGER_HOVER = "#fda4af"
 
@@ -82,7 +82,7 @@ def build_cyan_stylesheet() -> str:
         background-color: {BG_DEEP};
     }}
     QPushButton:disabled {{
-        color: #475569;
+        color: #94a3b8;
         border-color: {BORDER};
         background-color: {BG_DEEP};
     }}
@@ -95,6 +95,48 @@ def build_cyan_stylesheet() -> str:
     QPushButton[variant="primary"]:hover {{
         background-color: {CYAN};
         border-color: #67e8f9;
+    }}
+    QPushButton[variant="power_toggle"] {{
+        background-color: {BG_BUTTON};
+        color: {TEXT};
+        border: 1px solid {BORDER_HOVER};
+        border-radius: 12px;
+        font-size: 14px;
+        font-weight: 700;
+        padding: 8px 16px;
+    }}
+    QPushButton[variant="power_toggle"]:checked {{
+        background-color: {CYAN_STRONG};
+        color: {CYAN_DARK};
+        border: 1px solid {CYAN};
+    }}
+    QPushButton[variant="hold_bypass"] {{
+        background-color: {BG_BUTTON};
+        color: {TEXT};
+        border: 1px solid {BORDER_HOVER};
+        border-radius: 12px;
+        font-size: 13px;
+        font-weight: 600;
+        padding: 8px 14px;
+    }}
+    QPushButton[variant="hold_bypass"][holding="true"] {{
+        background-color: #78350f;
+        color: #fef3c7;
+        border: 1px solid #f59e0b;
+    }}
+    QPushButton[variant="call_toggle"] {{
+        background-color: {BG_BUTTON};
+        color: {TEXT};
+        border: 1px solid {BORDER_HOVER};
+        border-radius: 12px;
+        font-size: 13px;
+        font-weight: 600;
+        padding: 8px 14px;
+    }}
+    QPushButton[variant="call_toggle"]:checked {{
+        background-color: #0f766e;
+        color: #ccfbf1;
+        border: 1px solid {TEAL};
     }}
     QPushButton[variant="accent_outline"] {{
         background-color: rgba(6, 182, 212, 0.14);

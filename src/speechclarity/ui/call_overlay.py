@@ -33,19 +33,29 @@ def _level_to_bar(level_db: float | None, *, is_speech_now: bool) -> int:
     return max(4, min(100, pct))
 
 
-def _format_tooltip(update: TrimUpdate | None, base_volume_db: float) -> str:
+def _format_tooltip(
+    update: TrimUpdate | None,
+    base_volume_db: float,
+    *,
+    detected_app: str | None = None,
+) -> str:
     if update is None:
         return "Авторегулировка громкости звонка"
     status_txt, _ = _PHASE_STATUS.get(update.phase, ("Активно", CYAN))
     if update.message_key == "unrecognized":
         status_txt = "Речь не распознана — подправьте вручную"
-    lines = [
-        f"Статус: {status_txt}",
-        f"Поправка звонка: {update.target_trim_db:+.1f} дБ",
-        f"Базовая / итоговая: {base_volume_db:+.1f} / "
-        f"{base_volume_db + update.target_trim_db:+.1f} дБ",
-        f"Активной речи: {update.active_sec:.1f} с (уверенность {update.confidence:.0%})",
-    ]
+    lines = []
+    if detected_app:
+        lines.append(f"Приложение: {detected_app}")
+    lines.extend(
+        [
+            f"Статус: {status_txt}",
+            f"Поправка звонка: {update.target_trim_db:+.1f} дБ",
+            f"Базовая / итоговая: {base_volume_db:+.1f} / "
+            f"{base_volume_db + update.target_trim_db:+.1f} дБ",
+            f"Активной речи: {update.active_sec:.1f} с (уверенность {update.confidence:.0%})",
+        ]
+    )
     if update.active_level_db is not None:
         lines.append(f"Уровень собеседника: {update.active_level_db:.1f} дБ")
     if update.limit_reason in _LIMIT_LABELS:
@@ -70,6 +80,7 @@ class CallAutoLevelOverlay(qw.QWidget):
 
     adjust_requested = Signal(float)
     remeasure_requested = Signal()
+    captions_requested = Signal()
     close_requested = Signal()
     enable_processing_requested = Signal()
     position_changed = Signal(int, int)
@@ -196,6 +207,14 @@ class CallAutoLevelOverlay(qw.QWidget):
         self._no_focus(self.remeasure_button)
         self.remeasure_button.clicked.connect(self.remeasure_requested.emit)
         ctrl.addWidget(self.remeasure_button)
+
+        self.captions_button = qw.QPushButton("Субтитры")
+        self.captions_button.setProperty("variant", "accent_outline")
+        self.captions_button.setStyleSheet("padding: 4px 8px; font-size: 11px;")
+        self.captions_button.setToolTip("Живые субтитры Windows (Win+Ctrl+L)")
+        self._no_focus(self.captions_button)
+        self.captions_button.clicked.connect(self.captions_requested.emit)
+        ctrl.addWidget(self.captions_button)
         full.addLayout(ctrl)
 
         self.pill_container = qw.QWidget()
@@ -221,7 +240,7 @@ class CallAutoLevelOverlay(qw.QWidget):
 
         card_layout.addWidget(self.full_container)
         card_layout.addWidget(self.pill_container)
-        self.full_container.setMinimumWidth(330)
+        self.full_container.setMinimumWidth(410)
         self.adjustSize()
 
     @property
@@ -234,6 +253,7 @@ class CallAutoLevelOverlay(qw.QWidget):
         *,
         base_volume_db: float = 0.0,
         processing_enabled: bool = True,
+        detected_app: str | None = None,
     ) -> None:
         self._last_update = update
         self._base_volume_db = float(base_volume_db)
@@ -266,7 +286,7 @@ class CallAutoLevelOverlay(qw.QWidget):
             if processing_enabled
             else 0
         )
-        tip = _format_tooltip(update, self._base_volume_db)
+        tip = _format_tooltip(update, self._base_volume_db, detected_app=detected_app)
         self.trim_label.setToolTip(tip)
         self.pill_trim_label.setToolTip(tip)
         self.setToolTip(tip)

@@ -123,17 +123,17 @@ def test_main_window_tray_autostart_toggle(
         repository=repo,
         audio_backend=FakeAudioBackend(),
         results_dir=tmp_path,
-        start_view="sound_control",
         enable_tray=True,
     )
-    assert window.tray_autostart_action is not None
-    assert window.tray_autostart_action.isChecked() is True
+    assert window.tray is not None
+    assert window.tray.autostart_action is not None
+    assert window.tray.autostart_action.isChecked() is True
 
-    window.tray_autostart_action.trigger()
+    window.tray.autostart_action.trigger()
     assert state["enabled"] is False
-    assert window.tray_autostart_action.isChecked() is False
+    assert window.tray.autostart_action.isChecked() is False
 
-    window.tray_autostart_action.trigger()
+    window.tray.autostart_action.trigger()
     assert state["enabled"] is True
-    assert window.tray_autostart_action.isChecked() is True
+    assert window.tray.autostart_action.isChecked() is True
     window.quit_application()

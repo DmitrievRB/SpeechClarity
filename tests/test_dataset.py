@@ -12,7 +12,6 @@ import soundfile as sf
 
 from speechclarity.config import (
     DATASET_DIR,
-    DEFAULT_BANDS_HZ,
     LUFS_TOLERANCE_DB,
     PROJECT_ROOT,
     SAMPLE_RATE_HZ,
@@ -151,7 +150,7 @@ def test_generated_dataset_coverage_across_bands_digits_and_previews() -> None:
         assert len(voice_previews) >= 2
         assert all(s.file.startswith("preview/") for s in voice_previews)
 
-    for band_hz in DEFAULT_BANDS_HZ:
+    for band_hz in (500, 1000, 2000, 3000, 4000, 6000):
         for voice in ("female", "male"):
             band_items = manifest.by_band(band_hz, voice_gender=voice)
             assert len(band_items) >= 4, f"Too few stimuli for {band_hz} Hz ({voice})"

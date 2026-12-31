@@ -7,8 +7,8 @@ import pytest
 
 from speechclarity.audio.fake_backend import FakeAudioBackend
 from speechclarity.config import DATASET_DIR
-from speechclarity.core.ax_session import ReplayLimitExceededError
 from speechclarity.core.speech_tuning_session import (
+    ReplayLimitExceededError,
     SpeechTuningConfig,
     SpeechTuningSession,
 )

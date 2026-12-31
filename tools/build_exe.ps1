@@ -60,20 +60,29 @@ try {
     Write-Host "Build succeeded: $ExePath"
 
     if ($RunSmoke) {
-        $ResultsDir = Join-Path $DistDir "results"
-        if (Test-Path $ResultsDir) {
-            Remove-Item $ResultsDir -Recurse -Force
+        $SmokeDir = Join-Path $env:TEMP "speechclarity_smoke_$PID"
+        if (Test-Path $SmokeDir) {
+            Remove-Item $SmokeDir -Recurse -Force
         }
-        $env:QT_QPA_PLATFORM = "offscreen"
-        $proc = Start-Process -FilePath $ExePath -ArgumentList "--smoke" -WorkingDirectory $DistDir -Wait -PassThru
-        if ($proc.ExitCode -ne 0) {
-            throw "Smoke run failed with exit code $($proc.ExitCode)"
+        New-Item -ItemType Directory -Force -Path $SmokeDir | Out-Null
+        try {
+            $env:QT_QPA_PLATFORM = "offscreen"
+            $proc = Start-Process -FilePath $ExePath -ArgumentList @("--smoke", "--results-dir", $SmokeDir) -WorkingDirectory $DistDir -Wait -PassThru
+            if ($proc.ExitCode -ne 0) {
+                throw "Smoke run failed with exit code $($proc.ExitCode)"
+            }
+            $EnhancerJson = Join-Path $SmokeDir "active_enhancer.json"
+            $CallJson = Join-Path $SmokeDir "call_auto_level.json"
+            if (-not ((Test-Path $EnhancerJson) -and (Test-Path $CallJson))) {
+                throw "Smoke run did not produce active_enhancer.json and call_auto_level.json in $SmokeDir"
+            }
+            Write-Host "Smoke verification passed."
         }
-        $JsonExports = Get-ChildItem -Path $ResultsDir -Filter "hearing_profile_*.json" -ErrorAction SilentlyContinue
-        if (-not $JsonExports) {
-            throw "Smoke run did not produce hearing_profile_*.json in $ResultsDir"
+        finally {
+            if (Test-Path $SmokeDir) {
+                Remove-Item $SmokeDir -Recurse -Force
+            }
         }
-        Write-Host "Smoke verification passed. Results saved to $ResultsDir"
     }
 }
 finally {

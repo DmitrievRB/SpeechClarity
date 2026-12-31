@@ -1,4 +1,4 @@
-"""Offscreen PySide6 tests for SoundControlView, EqCurveWidget, and MainWindow v2."""
+"""Offscreen PySide6 tests for SoundControlView, EqFadersWidget, and MainWindow."""
 
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ from speechclarity.ui.enhancer_summary import (
     format_enhancer_summary,
     load_active_enhancer_settings,
 )
-from speechclarity.ui.eq_curve_widget import EqCurveWidget
 from speechclarity.ui.eq_faders_widget import EqFadersWidget
 from speechclarity.ui.main import MainWindow, create_application
 from speechclarity.ui.sound_control_view import SoundControlView
@@ -65,8 +64,8 @@ def _sample_settings(**overrides) -> SoundEnhancerSettings:
 
 
 def _sample_profile() -> HearingProfile:
-    left_gains = {500: -0.5, 1000: 0.0, 2000: 2.5, 3000: 4.0, 4000: 6.0, 6000: 7.5}
-    right_gains = {500: 0.5, 1000: 0.5, 2000: 1.5, 3000: 2.5, 4000: 3.5, 6000: 4.5}
+    left_gains = {500: -0.5, 1000: 0.0, 2000: 2.5, 3000: 4.0, 4000: 6.0, 6000: 7.5, 8000: 8.0}
+    right_gains = {500: 0.5, 1000: 0.5, 2000: 1.5, 3000: 2.5, 4000: 3.5, 6000: 4.5, 8000: 5.0}
     bands = [
         BandResult(
             band_hz=freq,
@@ -95,97 +94,13 @@ def _sample_profile() -> HearingProfile:
     )
 
 
-def test_eq_curve_widget_modes_non_destructive_switch_and_reset(qapp) -> None:
-    widget = EqCurveWidget()
-    events: list[tuple[dict[int, float], dict[int, float]]] = []
-    widget.eq_changed.connect(lambda left, right: events.append((left, right)))
-
-    assert len(widget.sliders) == 6
-    assert widget.plot_widget.getPlotItem().ctrl.logXCheck.isChecked()
-    assert len(widget.plot_widget.listDataItems()) == 2
-
-    # Linked mode moves both ears together.
-    widget.sliders[4000].setValue(8)  # +4.0 dB
-    left, right = widget.gains()
-    assert left[4000] == pytest.approx(4.0)
-    assert right[4000] == pytest.approx(4.0)
-
-    # Left-only mode updates only left ear.
-    widget.left_radio.setChecked(True)
-    widget.sliders[4000].setValue(14)  # +7.0 dB
-    left, right = widget.gains()
-    assert left[4000] == pytest.approx(7.0)
-    assert right[4000] == pytest.approx(4.0)
-
-    # Switching back to L+R must NOT destroy asymmetric ear gains.
-    widget.linked_radio.setChecked(True)
-    left, right = widget.gains()
-    assert left[4000] == pytest.approx(7.0)
-    assert right[4000] == pytest.approx(4.0)
-
-    # Right-only reset clears only right ear.
-    widget.right_radio.setChecked(True)
-    widget.reset_button.click()
-    left, right = widget.gains()
-    assert left[4000] == pytest.approx(7.0)
-    assert right[4000] == pytest.approx(0.0)
-    assert len(events) >= 3
-
-    # Curve Y data matches L/R gains.
-    _, left_y = widget.left_curve.getData()
-    _, right_y = widget.right_curve.getData()
-    assert list(left_y)[4] == pytest.approx(7.0)
-    assert list(right_y)[4] == pytest.approx(0.0)
-
-
-def test_eq_curve_widget_linked_preserves_lr_delta_and_indicator(qapp) -> None:
-    widget = EqCurveWidget()
-    assert widget.is_asymmetric() is False
-    assert "симметрич" in widget.lr_status_label.text().lower()
-
-    widget.set_gains(
-        {2000: -10.0, 4000: 7.0, 6000: 10.0},
-        {2000: -6.0, 4000: 4.0, 6000: 6.0},
-        emit=False,
-    )
-    assert widget.is_asymmetric() is True
-    assert widget.max_lr_diff_db() == pytest.approx(4.0)
-    assert "индивидуальны" in widget.lr_status_label.text().lower()
-
-    # In linked mode, shifting 4 kHz from 5.5 (tick 11) to 6.5 (tick 13) adds +1.0 to both ears.
-    widget.sliders[4000].setValue(13)
-    left, right = widget.gains()
-    assert left[4000] == pytest.approx(8.0)
-    assert right[4000] == pytest.approx(5.0)
-    assert left[4000] - right[4000] == pytest.approx(3.0)
-
-    # Upper rail clamp preserves interaural delta and snaps slider to actual mean (10.0 -> tick 20).
-    widget.sliders[6000].setValue(24)
-    left, right = widget.gains()
-    assert left[6000] == pytest.approx(12.0)
-    assert right[6000] == pytest.approx(8.0)
-    assert left[6000] - right[6000] == pytest.approx(4.0)
-    assert widget.sliders[6000].value() == 20
-
-    # Lower rail clamp preserves interaural delta symmetrically.
-    widget.sliders[2000].setValue(-24)
-    left, right = widget.gains()
-    assert left[2000] == pytest.approx(-12.0)
-    assert right[2000] == pytest.approx(-8.0)
-    assert right[2000] - left[2000] == pytest.approx(4.0)
-
-    # Full linked reset restores symmetry and updates indicator.
-    widget.reset_button.click()
-    assert widget.is_asymmetric() is False
-    assert "симметрич" in widget.lr_status_label.text().lower()
-
-
 def test_eq_faders_widget_left_right_only_and_independent(qapp) -> None:
     widget = EqFadersWidget()
     events: list[tuple[dict[int, float], dict[int, float]]] = []
     widget.eq_changed.connect(lambda left, right: events.append((left, right)))
 
-    assert len(widget.sliders) == 6
+    assert len(widget.sliders) == 7
+    assert 8000 in widget.sliders
     assert widget.mode() == "left"
     assert not hasattr(widget, "linked_radio")
     assert not hasattr(widget, "plot_widget")
@@ -275,11 +190,12 @@ def test_sound_control_power_toggle_hot_updates_and_autosave(
     assert view.settings.volume_db == 0.0
     assert view.settings.eq_left_db[6000] == 0.0
 
-    # Toggle OFF stops stream and persists enabled=False.
+    # Toggle OFF switches stream to bypass pass-through (no silence!) and persists enabled=False.
     view.power_button.click()
     assert view.settings.enabled is False
-    assert live_stream.is_running is False
-    assert live_stream.stop_calls == 1
+    assert live_stream.is_running is True
+    assert live_stream.is_bypassed is True
+    assert live_stream.stop_calls == 0
     assert view.headphones_label.text() == "AirPods Pro"
     assert SoundEnhancerSettings.load_json(saved_path).enabled is False
 
@@ -330,7 +246,7 @@ def test_sound_control_vbcable_missing_fallback_and_corrupt_json(
 def test_profile_summary_flat_asymmetric_and_measured_diff() -> None:
     flat_text = format_enhancer_summary(SoundEnhancerSettings())
     assert "ровный" in flat_text.lower()
-    assert "5-этапную" in flat_text.lower()
+    assert "4-этапную" in flat_text.lower()
     assert "безопасность громкости" in flat_text.lower()
     assert "тест ещё не проводился" in flat_text.lower()
 
@@ -377,7 +293,6 @@ def test_sound_control_autoload_valid_json_and_wizard_transfer(
         audio_backend=backend,
         live_stream=live_stream,
         results_dir=tmp_path,
-        start_view="sound_control",
     )
 
     assert window.stack.currentWidget() is window.sound_control_view
@@ -405,10 +320,9 @@ def test_sound_control_autoload_valid_json_and_wizard_transfer(
     # Complete wizard via profile + auto-step signals to validate transfer back to SoundControl.
     window.wizard_view._on_profile_measured(_sample_profile())
     window.wizard_view._on_speech_tuning_skipped()
-    window.wizard_view._on_clarity_completed(8.0)
-    window.wizard_view._on_dynamic_completed(5.5)
+    window.wizard_view._on_clarity_dynamic_completed(8.0, 5.5)
     window.wizard_view._on_volume_completed(1.5)
-    assert window.wizard_view.current_step() == 5
+    assert window.wizard_view.current_step() == 4
     window.wizard_view.done_step.apply_button.click()
 
     # Bypass disabled, returned directly to SoundControlView, live stream updated once.
@@ -444,16 +358,16 @@ def test_system_tray_hides_window_keeps_live_stream_and_quits_cleanly(
         audio_backend=backend,
         live_stream=live_stream,
         results_dir=tmp_path,
-        start_view="sound_control",
         enable_tray=True,
     )
-    assert window.tray_icon is not None
-    assert window.tray_toggle_action is not None
+    assert window.tray is not None
+    assert window.tray.icon is not None
+    assert window.tray.toggle_action is not None
 
     window.show()
     window.sound_control_view.power_button.click()
     assert live_stream.is_running is True
-    assert window.tray_toggle_action.isChecked() is True
+    assert window.tray.toggle_action.isChecked() is True
 
     # Closing window with tray enabled hides it and keeps live audio running.
     window.close()
@@ -464,22 +378,23 @@ def test_system_tray_hides_window_keeps_live_stream_and_quits_cleanly(
     window.restore_from_tray()
     assert window.isVisible() is True
 
-    # Applying wizard settings syncs tray & live stream cleanly and disables bypass.
+    # Toggle OFF keeps stream running in bypass; wizard + Apply re-enables processing.
     window.sound_control_view.power_button.click()
-    assert live_stream.is_running is False
-    assert window.tray_toggle_action.isChecked() is False
+    assert live_stream.is_running is True
+    assert live_stream.is_bypassed is True
+    assert window.tray.toggle_action.isChecked() is False
     window.sound_control_view.wizard_button.click()
     assert live_stream.is_bypassed is True
     window.wizard_view.done_step.apply_button.click()
     assert live_stream.is_bypassed is False
     assert live_stream.is_running is True
-    assert window.tray_toggle_action.isChecked() is True
+    assert window.tray.toggle_action.isChecked() is True
 
     # Explicit Quit stops live audio and marks _force_quit.
     window.quit_application()
     assert window._force_quit is True
     assert live_stream.is_running is False
-    assert live_stream.stop_calls == 2
+    assert live_stream.stop_calls == 1
 
 
 def test_single_active_enhancer_read_in_main_window_and_entry_point(
@@ -514,7 +429,6 @@ def test_single_active_enhancer_read_in_main_window_and_entry_point(
         audio_backend=FakeAudioBackend(),
         live_stream=FakeLiveStream(),
         results_dir=tmp_path,
-        start_view="sound_control",
     )
     assert len(load_calls) == 1
     assert window.sound_control_view.loaded_from_disk is True

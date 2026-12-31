@@ -272,3 +272,54 @@ def test_profile_json_roundtrip_and_corrupt_file_fallback(tmp_path: Path) -> Non
     assert loaded is False
     assert warning is not None
     assert fallback.bias_db == 0.0
+
+
+def test_quiet_caller_with_negative_base_volume_can_use_up_to_18db_trim() -> None:
+    profile = CallAutoLevelProfile(bias_db=6.85)
+    session = CallAutoLevelSession(profile, ref_pre_db=-23.76)
+    session.start_call(base_volume_db=-6.0)
+    upd = _run_stepwise(session, _speech_batch(8.0, active_db=-35.0, noise_db=-72.0))
+    assert upd is not None
+    assert upd.phase == "locked"
+    assert 15.5 <= upd.target_trim_db <= 18.0
+    assert -6.0 + upd.target_trim_db <= 12.0
+
+    very_quiet_session = CallAutoLevelSession(CallAutoLevelProfile(bias_db=6.85), ref_pre_db=-23.76)
+    very_quiet_session.start_call(base_volume_db=-6.0)
+    upd_cap = _run_stepwise(
+        very_quiet_session, _speech_batch(8.0, active_db=-39.0, noise_db=-78.0)
+    )
+    assert upd_cap is not None
+    assert upd_cap.phase == "locked"
+    assert upd_cap.target_trim_db == pytest.approx(18.0, abs=0.01)
+    assert upd_cap.limit_reason == "range"
+
+
+def test_locked_phase_adapts_down_on_louder_speech_and_respects_manual_override() -> None:
+    session = CallAutoLevelSession(CallAutoLevelProfile(), ref_pre_db=-22.0)
+    session.start_call(base_volume_db=0.0)
+    u_lock = _run_stepwise(session, _speech_batch(8.0, active_db=-28.0, noise_db=-70.0))
+    assert u_lock is not None and u_lock.phase == "locked"
+    initial_trim = u_lock.target_trim_db
+    assert initial_trim >= 4.0
+
+    # Small fluctuation (±1.5 dB) stays inside deadband without moving gain.
+    u_small = _run_stepwise(session, _speech_batch(5.0, active_db=-26.5, noise_db=-70.0))
+    assert u_small is not None and u_small.phase == "locked"
+    assert u_small.target_trim_db == pytest.approx(initial_trim, abs=0.01)
+
+    # Caller becomes much louder (-14 dB, loud peaks) -> gain smoothly lowers.
+    u_louder = _run_stepwise(
+        session, _speech_batch(8.0, active_db=-14.0, peak_db=-2.0, noise_db=-70.0)
+    )
+    assert u_louder is not None and u_louder.phase == "locked"
+    assert u_louder.target_trim_db < initial_trim - 6.0
+
+    # Manual adjustment freezes locked adaptation completely.
+    u_manual = session.user_adjust(1.0)
+    assert u_manual.user_override is True
+    u_after_manual = _run_stepwise(
+        session, _speech_batch(8.0, active_db=-32.0, noise_db=-70.0)
+    )
+    assert u_after_manual is not None
+    assert u_after_manual.target_trim_db == pytest.approx(u_manual.target_trim_db, abs=0.01)

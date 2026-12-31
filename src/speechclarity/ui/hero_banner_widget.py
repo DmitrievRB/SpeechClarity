@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QRadialGradient,
 )
 
+from speechclarity.config import DEFAULT_HEADPHONES_MODEL
 from speechclarity.ui.theme import BG_DARK, CYAN, TEXT_MUTED
 
 _BANNER_HEIGHT = 204
@@ -29,14 +30,14 @@ _WRAPPER_PREFIX_RE = re.compile(
 
 
 def clean_headphones_name(raw: str) -> str:
-    """Strip Windows device wrappers like 'Динамики (WALKER WBT-83)' -> 'WALKER WBT-83'."""
+    """Strip Windows device wrappers like 'Динамики (Sony WH-1000XM5)' -> 'Sony WH-1000XM5'."""
     cleaned = raw.strip()
     match = _WRAPPER_PREFIX_RE.match(cleaned)
     if match:
         inner = match.group(1).strip()
         if inner:
             return inner
-    return cleaned or "Walker WBT-83"
+    return cleaned or DEFAULT_HEADPHONES_MODEL
 
 
 def resolve_hero_banner_path() -> Path | None:
@@ -114,7 +115,7 @@ class HeroPowerBannerWidget(qw.QWidget):
         left_layout.setContentsMargins(6, 18, 8, 8)
         left_layout.setSpacing(4)
 
-        self.cable_title_label = qw.QLabel("Поток")
+        self.cable_title_label = qw.QLabel("Состояние звука")
         self.cable_title_label.setStyleSheet(
             f"color: {TEXT_MUTED}; font-size: 12px; font-weight: 700;"
         )
@@ -136,7 +137,7 @@ class HeroPowerBannerWidget(qw.QWidget):
         self.power_button.setToolTip("Нажмите на наушники, чтобы включить или выключить обработку")
 
         # Model label nestled inside the headphones arch, just above the earcups.
-        self.headphones_label = qw.QLabel("Walker WBT-83", parent=self)
+        self.headphones_label = qw.QLabel(DEFAULT_HEADPHONES_MODEL, parent=self)
         self.headphones_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.headphones_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.headphones_label.setWordWrap(True)
@@ -204,8 +205,8 @@ class HeroPowerBannerWidget(qw.QWidget):
                 f"color: {TEXT_MUTED}; font-size: 12px; font-weight: 700;"
             )
             self.headphones_label.setStyleSheet(
-                "color: #64748b; font-size: 11px; font-weight: 700; "
-                "background: rgba(11, 18, 32, 110); border-radius: 6px; padding: 1px 4px;"
+                "color: #cbd5e1; font-size: 11px; font-weight: 700; "
+                "background: rgba(11, 18, 32, 185); border-radius: 6px; padding: 1px 4px;"
             )
         self.update()
 

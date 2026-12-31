@@ -1,4 +1,4 @@
-"""Minimalist 6-band vertical L/R EQ faders without graph or linked mode."""
+"""Minimalist 7-band vertical L/R EQ faders without graph or linked mode."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ _FREQ_LABELS: tuple[tuple[int, str], ...] = (
     (3000, "3k"),
     (4000, "4k"),
     (6000, "6k"),
+    (8000, "8k"),
 )
 _SLIDER_STEP_DB = 0.5
 _SLIDER_MIN_TICK = -24  # -12.0 dB
@@ -38,7 +39,7 @@ def _tick_to_db(tick: int) -> float:
 
 
 class EqFadersWidget(qw.QFrame):
-    """6-band vertical EQ sliders with strictly separate Left / Right ear views."""
+    """7-band vertical EQ sliders with strictly separate Left / Right ear views."""
 
     # Use object so Shiboken preserves Python dict[int, float] keys without QVariantMap coercion.
     eq_changed = Signal(object, object)

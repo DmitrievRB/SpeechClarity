@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import numpy as np
 from scipy import signal
@@ -13,6 +13,11 @@ from speechclarity.audio.level_ring import BlockFeatureRing
 from speechclarity.config import DEFAULT_BANDS_HZ, SAMPLE_RATE_HZ
 from speechclarity.domain.models import SoundEnhancerSettings
 from speechclarity.dsp.filters import soft_limit
+from speechclarity.dsp.rnnoise import (
+    RnnoiseBackend,
+    RnnoiseStatus,
+    StreamingRnnoiseProcessor,
+)
 from speechclarity.dsp.wdrc import TwoBandWDRC
 
 _IDENTITY_SOS = np.array([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=np.float64)
@@ -152,45 +157,35 @@ class EnhancerProcessor:
         self,
         settings: SoundEnhancerSettings | None = None,
         sample_rate_hz: int = SAMPLE_RATE_HZ,
+        *,
+        rnnoise_factory: Callable[[], RnnoiseBackend | None] | None = None,
     ) -> None:
-        if sample_rate_hz <= 0:
-            raise ValueError(f"sample_rate_hz must be positive, got {sample_rate_hz}")
-        self.sample_rate_hz = int(sample_rate_hz)
-        nyquist = self.sample_rate_hz / 2.0
-        self._eq_bands = tuple(b for b in DEFAULT_BANDS_HZ if 0.0 < b < nyquist)
-        self._wdrc = TwoBandWDRC(self.sample_rate_hz)
         self._lock = threading.Lock()
-
         initial = settings if settings is not None else SoundEnhancerSettings()
         self._settings = initial.model_copy(deep=True)
-        self._sos_left, self._sos_right, self._sos_mono, self._headroom_gain = (
-            self._compile_filters(self._settings)
-        )
-        n_sections = self._sos_left.shape[0]
-        self._zi_left = np.zeros((n_sections, 2), dtype=np.float64)
-        self._zi_right = np.zeros((n_sections, 2), dtype=np.float64)
-        self._zi_mono = np.zeros((n_sections, 2), dtype=np.float64)
         self._was_enabled = bool(self._settings.enabled)
-
         self._call_trim_db = 0.0
-        self._ramp_samples = max(1, int(round(0.001 * _TRIM_RAMP_MS * self.sample_rate_hz)))
         self._current_trim_gain = 1.0
         self._target_trim_gain = 1.0
         self._ramp_remaining = 0
         self._ramp_step = 0.0
-        buf_cap = max(_INITIAL_TRIM_BUF_SIZE, self._ramp_samples)
-        self._trim_buf = np.empty(buf_cap, dtype=np.float64)
-        self._ramp_indices = np.arange(1, buf_cap + 1, dtype=np.float64)
-
         self._metering_enabled = False
         self._bp_needs_reset = False
         self._feature_ring = BlockFeatureRing(capacity=1024)
+        self._rnnoise = StreamingRnnoiseProcessor(
+            sample_rate_hz=sample_rate_hz,
+            backend_factory=rnnoise_factory,
+        )
+        self._configure_for_sample_rate(sample_rate_hz)
+
+    def _build_bp_sos(self, sample_rate_hz: int) -> np.ndarray:
+        nyquist = sample_rate_hz / 2.0
         if 0.0 < _SPEECH_BAND_LOW_HZ < _SPEECH_BAND_HIGH_HZ < nyquist:
             bp_sos = signal.butter(
                 2,
                 [_SPEECH_BAND_LOW_HZ, _SPEECH_BAND_HIGH_HZ],
                 btype="bandpass",
-                fs=self.sample_rate_hz,
+                fs=sample_rate_hz,
                 output="sos",
             )
             if 0.0 < _RINGBACK_NOTCH_LOW_HZ < _RINGBACK_NOTCH_HIGH_HZ < nyquist:
@@ -198,15 +193,50 @@ class EnhancerProcessor:
                     2,
                     [_RINGBACK_NOTCH_LOW_HZ, _RINGBACK_NOTCH_HIGH_HZ],
                     btype="bandstop",
-                    fs=self.sample_rate_hz,
+                    fs=sample_rate_hz,
                     output="sos",
                 )
-                self._bp_sos = np.vstack((bp_sos, notch_sos))
-            else:
-                self._bp_sos = bp_sos
-        else:
-            self._bp_sos = _IDENTITY_SOS.reshape(1, 6).copy()
+                return np.vstack((bp_sos, notch_sos))
+            return bp_sos
+        return _IDENTITY_SOS.reshape(1, 6).copy()
+
+    def _configure_for_sample_rate(self, sample_rate_hz: int) -> None:
+        if sample_rate_hz <= 0:
+            raise ValueError(f"sample_rate_hz must be positive, got {sample_rate_hz}")
+        sr = int(sample_rate_hz)
+        nyquist = sr / 2.0
+        self.sample_rate_hz = sr
+        self._eq_bands = tuple(b for b in DEFAULT_BANDS_HZ if 0.0 < b < nyquist)
+        self._wdrc = TwoBandWDRC(sr)
+        self._sos_left, self._sos_right, self._sos_mono, self._headroom_gain = (
+            self._compile_filters(self._settings)
+        )
+        n_sections = self._sos_left.shape[0]
+        self._zi_left = np.zeros((n_sections, 2), dtype=np.float64)
+        self._zi_right = np.zeros((n_sections, 2), dtype=np.float64)
+        self._zi_mono = np.zeros((n_sections, 2), dtype=np.float64)
+        self._ramp_samples = max(1, int(round(0.001 * _TRIM_RAMP_MS * sr)))
+        buf_cap = max(_INITIAL_TRIM_BUF_SIZE, self._ramp_samples)
+        self._trim_buf = np.empty(buf_cap, dtype=np.float64)
+        self._ramp_indices = np.arange(1, buf_cap + 1, dtype=np.float64)
+        self._bp_sos = self._build_bp_sos(sr)
         self._bp_zi = np.zeros((self._bp_sos.shape[0], 2), dtype=np.float64)
+        self._rnnoise.reconfigure_sample_rate(sr)
+
+    def reconfigure_sample_rate(self, sample_rate_hz: int) -> None:
+        """Recalculate all filter, WDRC, and ramp coefficients for a new sample rate."""
+        sr = int(sample_rate_hz)
+        with self._lock:
+            if sr == self.sample_rate_hz:
+                return
+            self._configure_for_sample_rate(sr)
+            target = self._compute_trim_target_gain(
+                float(self._settings.volume_db), self._call_trim_db
+            )
+            self._current_trim_gain = target
+            self._target_trim_gain = target
+            self._ramp_remaining = 0
+            self._ramp_step = 0.0
 
     @property
     def settings(self) -> SoundEnhancerSettings:
@@ -321,6 +351,11 @@ class EnhancerProcessor:
             self._sos_mono = sos_m
             self._headroom_gain = headroom
 
+    def rnnoise_status(self) -> RnnoiseStatus:
+        """Return honest runtime status of optional RNNoise denoising."""
+        with self._lock:
+            return self._rnnoise.status(enabled=bool(self._settings.rnnoise_enabled))
+
     def reset(self) -> None:
         """Zero all filter delay lines and WDRC states."""
         with self._lock:
@@ -329,6 +364,7 @@ class EnhancerProcessor:
             self._zi_mono.fill(0.0)
             self._bp_zi.fill(0.0)
             self._wdrc.reset()
+            self._rnnoise.reset()
             target = self._compute_trim_target_gain(
                 float(self._settings.volume_db), self._call_trim_db
             )
@@ -352,11 +388,17 @@ class EnhancerProcessor:
                     self._zi_mono.fill(0.0)
                     self._bp_zi.fill(0.0)
                     self._wdrc.reset()
+                    self._rnnoise.reset()
                     self._was_enabled = False
                 clipped = np.clip(data, -1.0, 1.0).astype(np.float32, copy=False)
                 return clipped[:, 0] if is_mono else clipped
 
             self._was_enabled = True
+            clean_data = self._rnnoise.process(
+                data,
+                enabled=bool(self._settings.rnnoise_enabled),
+                is_mono=is_mono,
+            )
             metering = self._metering_enabled
             pre_energy = 0.0
             speech_band_energy = 0.0
@@ -365,28 +407,28 @@ class EnhancerProcessor:
                     self._bp_zi.fill(0.0)
                     self._bp_needs_reset = False
                 if is_mono:
-                    mono_in = data[:, 0]
+                    mono_in = clean_data[:, 0]
                     pre_energy = float(np.mean(np.square(mono_in)))
                 else:
                     pre_energy = 0.5 * (
-                        float(np.mean(np.square(data[:, 0])))
-                        + float(np.mean(np.square(data[:, 1])))
+                        float(np.mean(np.square(clean_data[:, 0])))
+                        + float(np.mean(np.square(clean_data[:, 1])))
                     )
-                    mono_in = 0.5 * (data[:, 0] + data[:, 1])
+                    mono_in = 0.5 * (clean_data[:, 0] + clean_data[:, 1])
                 band_sig, self._bp_zi = signal.sosfilt(self._bp_sos, mono_in, zi=self._bp_zi)
                 speech_band_energy = float(np.mean(np.square(band_sig)))
 
             if is_mono:
                 filtered, self._zi_mono = signal.sosfilt(
-                    self._sos_mono, data[:, 0], zi=self._zi_mono
+                    self._sos_mono, clean_data[:, 0], zi=self._zi_mono
                 )
                 work = filtered[:, None]
             else:
                 left, self._zi_left = signal.sosfilt(
-                    self._sos_left, data[:, 0], zi=self._zi_left
+                    self._sos_left, clean_data[:, 0], zi=self._zi_left
                 )
                 right, self._zi_right = signal.sosfilt(
-                    self._sos_right, data[:, 1], zi=self._zi_right
+                    self._sos_right, clean_data[:, 1], zi=self._zi_right
                 )
                 work = np.column_stack((left, right))
 

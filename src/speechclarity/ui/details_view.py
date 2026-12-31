@@ -1,17 +1,23 @@
-"""Details & settings screen (Before/After preview, headphones, autostart, reset)."""
+"""Details & settings screen (Before/After preview, output device, L/R test, reset)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
+import numpy as np
 from PySide6 import QtWidgets as qw
 from PySide6.QtCore import Qt, Signal
 
 from speechclarity.audio.backend import AudioBackend
+from speechclarity.audio.devices import StreamDeviceInfo, clean_device_label
+from speechclarity.config import DEFAULT_HEADPHONES_MODEL, SAMPLE_RATE_HZ
 from speechclarity.core.stimuli import StimulusRepository
+from speechclarity.domain.call_level import WatchedCallApp
 from speechclarity.domain.models import SoundEnhancerSettings
 from speechclarity.ui import texts
-from speechclarity.ui.hotkey import HOTKEY_PRESETS
+from speechclarity.ui.audio_helpers import build_channel_check_audio
+from speechclarity.ui.audiogram_entry_card import AudiogramEntryCard
+from speechclarity.ui.call_settings_card import CallSettingsCard
 from speechclarity.ui.preview_bar_widget import PreviewBarWidget
 from speechclarity.ui.theme import CYAN, TEXT_MUTED
 
@@ -20,13 +26,22 @@ class DetailsView(qw.QWidget):
     """Secondary settings screen with explicit '← Назад' button and zero export clutter."""
 
     back_requested = Signal()
+    open_setup_wizard_requested = Signal()
     headphones_changed = Signal(str)
+    output_device_changed = Signal(object, object)
+    refresh_devices_requested = Signal()
     autostart_toggled = Signal(bool)
     reset_requested = Signal()
     reset_call_learning_requested = Signal()
     call_hotkey_changed = Signal(str)
     call_logging_toggled = Signal(bool)
+    call_auto_detect_toggled = Signal(bool)
+    add_watched_app_requested = Signal(str, str)
+    remove_watched_app_requested = Signal(str)
+    watched_app_flow_changed = Signal(str, str)
+    refresh_audio_apps_requested = Signal()
     open_call_logs_requested = Signal()
+    audiogram_applied = Signal(object, object)
 
     def __init__(
         self,
@@ -43,15 +58,24 @@ class DetailsView(qw.QWidget):
         self._build_ui()
 
     def _build_ui(self) -> None:
-        outer = qw.QVBoxLayout(self)
+        outer_root = qw.QVBoxLayout(self)
+        outer_root.setContentsMargins(0, 0, 0, 0)
+        scroll = qw.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(qw.QFrame.Shape.NoFrame)
+        outer_root.addWidget(scroll)
+
+        page = qw.QWidget()
+        outer = qw.QVBoxLayout(page)
         outer.setContentsMargins(24, 20, 24, 24)
         outer.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        scroll.setWidget(page)
 
         container = qw.QWidget()
-        container.setMaximumWidth(640)
+        container.setMaximumWidth(660)
         root = qw.QVBoxLayout(container)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(16)
+        root.setSpacing(14)
 
         header = qw.QHBoxLayout()
         self.back_button = qw.QPushButton("← Назад")
@@ -85,6 +109,32 @@ class DetailsView(qw.QWidget):
         )
         audio_layout.addWidget(audio_title)
 
+        out_lbl = qw.QLabel("Устройство вывода (физические наушники)")
+        out_lbl.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
+        audio_layout.addWidget(out_lbl)
+
+        out_row = qw.QHBoxLayout()
+        self.output_device_combo = qw.QComboBox()
+        self.output_device_combo.addItem("Автовыбор (безопасный выход)", (None, None))
+        self.output_device_combo.currentIndexChanged.connect(self._on_output_device_selected)
+        out_row.addWidget(self.output_device_combo, 1)
+
+        self.refresh_devices_button = qw.QPushButton("Обновить")
+        self.refresh_devices_button.setProperty("variant", "quiet")
+        self.refresh_devices_button.clicked.connect(self.refresh_devices_requested.emit)
+        out_row.addWidget(self.refresh_devices_button)
+
+        self.test_lr_button = qw.QPushButton("Проверить L / R")
+        self.test_lr_button.setProperty("variant", "accent_outline")
+        self.test_lr_button.clicked.connect(self.play_lr_check)
+        out_row.addWidget(self.test_lr_button)
+        audio_layout.addLayout(out_row)
+
+        self.lr_status_label = qw.QLabel("")
+        self.lr_status_label.setStyleSheet(f"color: {CYAN}; font-size: 11px;")
+        self.lr_status_label.setVisible(False)
+        audio_layout.addWidget(self.lr_status_label)
+
         hp_lbl = qw.QLabel("Модель наушников")
         hp_lbl.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
         audio_layout.addWidget(hp_lbl)
@@ -106,62 +156,38 @@ class DetailsView(qw.QWidget):
         )
         status_row.addWidget(self.stream_status_label, 1)
         audio_layout.addLayout(status_row)
+
+        self.setup_wizard_button = qw.QPushButton("Запустить мастер подключения (3 шага)")
+        self.setup_wizard_button.setProperty("variant", "accent_outline")
+        self.setup_wizard_button.clicked.connect(self.open_setup_wizard_requested.emit)
+        audio_layout.addWidget(self.setup_wizard_button)
         root.addWidget(audio_card)
 
-        call_card = qw.QFrame()
-        call_card.setProperty("card", True)
-        call_layout = qw.QVBoxLayout(call_card)
-        call_layout.setContentsMargins(18, 14, 18, 14)
-        call_layout.setSpacing(8)
-
-        call_title = qw.QLabel("АВТОРЕГУЛИРОВКА ЗВОНКА")
-        call_title.setStyleSheet(
-            f"color: {CYAN}; font-size: 12px; font-weight: 700; letter-spacing: 1px;"
+        self.call_card = CallSettingsCard(self)
+        self.call_hotkey_combo = self.call_card.call_hotkey_combo
+        self.call_hotkey_label = self.call_card.call_hotkey_label
+        self.call_learning_status_label = self.call_card.call_learning_status_label
+        self.reset_call_learning_button = self.call_card.reset_call_learning_button
+        self.call_logging_checkbox = self.call_card.call_logging_checkbox
+        self.auto_detect_checkbox = self.call_card.auto_detect_checkbox
+        self.watched_apps_widget = self.call_card.watched_apps_widget
+        self.open_call_logs_button = self.call_card.open_call_logs_button
+        self.call_card.call_hotkey_changed.connect(self.call_hotkey_changed.emit)
+        self.call_card.reset_call_learning_requested.connect(self.reset_call_learning_requested.emit)
+        self.call_card.call_logging_toggled.connect(self.call_logging_toggled.emit)
+        self.call_card.auto_detect_toggled.connect(self.call_auto_detect_toggled.emit)
+        self.call_card.add_watched_app_requested.connect(self.add_watched_app_requested.emit)
+        self.call_card.remove_watched_app_requested.connect(self.remove_watched_app_requested.emit)
+        self.call_card.watched_app_flow_changed.connect(self.watched_app_flow_changed.emit)
+        self.call_card.refresh_audio_apps_requested.connect(
+            self.refresh_audio_apps_requested.emit
         )
-        call_layout.addWidget(call_title)
+        self.call_card.open_call_logs_requested.connect(self.open_call_logs_requested.emit)
+        root.addWidget(self.call_card)
 
-        hk_row = qw.QHBoxLayout()
-        hk_lbl = qw.QLabel("Горячая клавиша:")
-        hk_lbl.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
-        hk_row.addWidget(hk_lbl)
-        hk_row.addStretch(1)
-        self.call_hotkey_combo = qw.QComboBox()
-        self.call_hotkey_combo.addItems([spec.label for spec in HOTKEY_PRESETS])
-        self.call_hotkey_combo.currentTextChanged.connect(self.call_hotkey_changed.emit)
-        hk_row.addWidget(self.call_hotkey_combo)
-        call_layout.addLayout(hk_row)
-
-        self.call_hotkey_label = qw.QLabel("")
-        self.call_hotkey_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 11px;")
-        self.call_hotkey_label.setVisible(False)
-        call_layout.addWidget(self.call_hotkey_label)
-
-        learn_row = qw.QHBoxLayout()
-        self.call_learning_status_label = qw.QLabel(
-            "Обучение: пока нет данных (подстраивается после ручных правок)"
-        )
-        self.call_learning_status_label.setWordWrap(True)
-        self.call_learning_status_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
-        learn_row.addWidget(self.call_learning_status_label, 1)
-
-        self.reset_call_learning_button = qw.QPushButton("Сбросить обучение")
-        self.reset_call_learning_button.setProperty("variant", "danger_quiet")
-        self.reset_call_learning_button.clicked.connect(self.reset_call_learning_requested.emit)
-        learn_row.addWidget(self.reset_call_learning_button)
-        call_layout.addLayout(learn_row)
-
-        log_row = qw.QHBoxLayout()
-        self.call_logging_checkbox = qw.QCheckBox("Записывать диагностический лог звонков")
-        self.call_logging_checkbox.setChecked(True)
-        self.call_logging_checkbox.toggled.connect(self.call_logging_toggled.emit)
-        log_row.addWidget(self.call_logging_checkbox, 1)
-
-        self.open_call_logs_button = qw.QPushButton("Папка логов")
-        self.open_call_logs_button.setProperty("variant", "quiet")
-        self.open_call_logs_button.clicked.connect(self.open_call_logs_requested.emit)
-        log_row.addWidget(self.open_call_logs_button)
-        call_layout.addLayout(log_row)
-        root.addWidget(call_card)
+        self.audiogram_card = AudiogramEntryCard(self)
+        self.audiogram_card.audiogram_applied.connect(self.audiogram_applied.emit)
+        root.addWidget(self.audiogram_card)
 
         sys_card = qw.QFrame()
         sys_card.setProperty("card", True)
@@ -187,12 +213,49 @@ class DetailsView(qw.QWidget):
         self.preview_bar.set_repository(repository)
 
     def set_headphones_model(self, model: str) -> None:
-        clean = model.strip() or "Walker WBT-83"
+        clean = model.strip() or DEFAULT_HEADPHONES_MODEL
         if self.headphones_combo.currentText() == clean:
             return
         self.headphones_combo.blockSignals(True)
         self.headphones_combo.setCurrentText(clean)
         self.headphones_combo.blockSignals(False)
+
+    def set_output_devices(
+        self,
+        devices: list[StreamDeviceInfo],
+        selected_name: str | None,
+        selected_hostapi: str | None = None,
+    ) -> None:
+        self.output_device_combo.blockSignals(True)
+        self.output_device_combo.clear()
+        self.output_device_combo.addItem("Автовыбор (безопасный выход)", (None, None))
+        matched_idx = 0
+        for dev in devices:
+            api_tag = dev.hostapi_name.replace("Windows ", "") if dev.hostapi_name else ""
+            label = f"{clean_device_label(dev.name)} ({api_tag})" if api_tag else dev.name
+            self.output_device_combo.addItem(label, (dev.name, dev.hostapi_name or None))
+            if selected_name and dev.name.lower() == selected_name.lower():
+                matched_idx = self.output_device_combo.count() - 1
+        if selected_name and matched_idx == 0:
+            self.output_device_combo.addItem(
+                f"{clean_device_label(selected_name)} (отключено)",
+                (selected_name, selected_hostapi),
+            )
+            matched_idx = self.output_device_combo.count() - 1
+        self.output_device_combo.setCurrentIndex(matched_idx)
+        self.output_device_combo.blockSignals(False)
+
+    def play_lr_check(self) -> bool:
+        sr = self.repository.sample_rate_hz if self.repository is not None else SAMPLE_RATE_HZ
+        left = build_channel_check_audio("left", self.repository, sample_rate_hz=sr)
+        right = build_channel_check_audio("right", self.repository, sample_rate_hz=sr)
+        gap = np.zeros((max(1, int(round(0.25 * sr))), 2), dtype=np.float32)
+        combined = np.vstack((left, gap, right))
+        self.audio_backend.stop()
+        self.audio_backend.play(combined, sample_rate_hz=sr, blocking=False)
+        self.lr_status_label.setText("Проверка каналов: Левый → Правый")
+        self.lr_status_label.setVisible(True)
+        return True
 
     def set_stream_status(self, text: str, color: str) -> None:
         self.stream_status_label.setText(text)
@@ -212,29 +275,32 @@ class DetailsView(qw.QWidget):
         *,
         can_reset: bool = True,
         logging_enabled: bool | None = None,
+        auto_detect_enabled: bool | None = None,
+        watched_apps: Sequence[WatchedCallApp] | None = None,
+        available_audio_apps: Sequence[str] | None = None,
     ) -> None:
-        idx = self.call_hotkey_combo.findText(hotkey_label)
-        if idx >= 0:
-            self.call_hotkey_combo.blockSignals(True)
-            self.call_hotkey_combo.setCurrentIndex(idx)
-            self.call_hotkey_combo.blockSignals(False)
-            self.call_hotkey_label.setText("")
-            self.call_hotkey_label.setVisible(False)
-        else:
-            self.call_hotkey_label.setText(f"Активна запасная клавиша: {hotkey_label}")
-            self.call_hotkey_label.setVisible(True)
-        self.call_learning_status_label.setText(learning_text)
-        self.reset_call_learning_button.setEnabled(bool(can_reset))
-        if logging_enabled is not None:
-            self.call_logging_checkbox.blockSignals(True)
-            self.call_logging_checkbox.setChecked(bool(logging_enabled))
-            self.call_logging_checkbox.blockSignals(False)
+        self.call_card.set_status(
+            hotkey_label,
+            learning_text,
+            can_reset=can_reset,
+            logging_enabled=logging_enabled,
+            auto_detect_enabled=auto_detect_enabled,
+            watched_apps=watched_apps,
+            available_audio_apps=available_audio_apps,
+        )
 
     def stop_preview(self) -> None:
         self.preview_bar.stop()
 
     def refresh_preview_if_active(self) -> None:
         self.preview_bar.refresh_if_active()
+
+    def _on_output_device_selected(self, index: int) -> None:
+        data = self.output_device_combo.itemData(index)
+        if isinstance(data, tuple) and len(data) == 2:
+            self.output_device_changed.emit(data[0], data[1])
+        else:
+            self.output_device_changed.emit(None, None)
 
     def _on_back_clicked(self) -> None:
         self.stop_preview()
